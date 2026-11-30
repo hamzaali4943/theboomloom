@@ -28,7 +28,7 @@ const STEPS: { emoji?: string; palette?: boolean; title: string; body: string }[
   {
     emoji: '👆',
     title: 'Tap to weave',
-    body: 'Your loom is warped (vertical) with grey. To color a warp thread, tap on it and tap again to undo.\n\nTo weave a weft row (horizontal), tap in the pop-out grid on the right. Tap again to undo or change the color. Each number is one of the pattern-bar positions. Experiment with different bar positions to change the pattern. Boom, you are weaving!',
+    body: 'Your loom is warped (vertical) with grey. To color a warp thread, tap on it and tap again to undo.\n\nTo weave a weft row (horizontal), tap in the grid on the right. Tap again to undo or change the color. Each number is one of the pattern-bar positions. Experiment with different bar positions to change the pattern.\n\nUse the zoom bar under the loom to make both grids bigger. Boom, you are weaving!',
   },
   {
     emoji: '🧶',

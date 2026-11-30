@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
-  Dimensions,
   GestureResponderEvent,
   Pressable,
   ScrollView,
@@ -22,9 +21,15 @@ import { SkiaPatternGrid } from './SkiaPatternGrid';
 import { SkiaTreadleGrid } from './SkiaTreadleGrid';
 
 const GRID_GAP = Math.round(1.0 * DH); // ~12px gap between pattern and treadle grid
-const MAX_WARP_ZOOM = 4;
+const MAX_ZOOM = 4;
 // Horizontal padding of the loom's scroll area (styles.outerScroll).
 const LOOM_SCROLL_PAD = 8;
+// Zoom transition (see handleSlidingComplete): dim, apply the zoom, fade back in.
+const ZOOM_FADE_OUT_MS = 100;
+const ZOOM_FADE_IN_MS = 150;
+const ZOOM_DIM_OPACITY = 0.15;
+// Fade back in after this long even if the redraw never reports back.
+const ZOOM_FADE_FALLBACK_MS = 400;
 
 // ── Types ──────────────────────────────────────────────
 type Props = {
@@ -40,7 +45,7 @@ type Props = {
   gridHeight: number;
   selectedWarpIndex: number;
   tapMode: 'thread' | 'row';
-  /** Bumped by the parent on reset to force the treadle grid back to collapsed. */
+  /** Bumped by the parent on reset to bring the loom zoom back to 1x. */
   resetKey?: number;
   onColorWarp: (col: number) => void;
   onResetWarp: (col: number) => void;
@@ -69,16 +74,22 @@ export const WeavingLoom = React.memo(function WeavingLoom({
 }: Props) {
   const scheme = useColorScheme() ?? 'light';
   const [selectedRowIndex, setSelectedRowIndex] = useState(-1);
-  // The treadling grid can widen to ~1/3 of the screen (and compress the pattern
-  // grid) so its cells are comfortable to tap. While collapsed, the first tap on
-  // the treadle grid only pops it out (no toggle); once expanded, taps toggle
-  // treadles. Tapping the pattern workspace collapses it again. Weft mode starts
-  // expanded by default, so taps there act immediately.
-  const [expanded, setExpanded] = useState(tapMode === 'row');
-  // Zoom for warp mode: 1x–4x, set by the slider under the loom. Only the thread
-  // spacing grows, so the loom height and page layout stay put while threads
-  // become easier to tap.
-  const [warpZoom, setWarpZoom] = useState(1);
+  // Loom zoom: 1x–4x, set by the slider under the loom. It widens the pattern
+  // grid and the treadle grid together so every cell is easier to tap. Only
+  // widths grow — row height stays put, so the two grids stay aligned and the
+  // page layout doesn't shift.
+  //   zoom      — what the loom is drawn at.
+  //   shownZoom — what the slider and its label show. It follows the finger
+  //               while dragging; zoom only catches up when the finger lifts.
+  const [zoom, setZoom] = useState(1);
+  const [shownZoom, setShownZoom] = useState(1);
+
+  // Zoom transition. Skia redraws the grids from scratch whenever their width
+  // changes, which flickers. So the loom dims, the new zoom is applied while
+  // it's dim, and it fades back in once it has been redrawn and scrolled.
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const waitingForFadeIn = useRef(false);
+  const fadeInTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Horizontal scroll bookkeeping, used to keep the middle of the view in place
   // when the zoom changes.
@@ -87,89 +98,116 @@ export const WeavingLoom = React.memo(function WeavingLoom({
   const viewportWidthRef = useRef(0);
   const pendingScrollX = useRef<number | null>(null);
 
-  // Back to 1x, with the view returned to the left edge.
-  const resetZoom = useCallback(() => {
-    pendingScrollX.current = 0;
-    setWarpZoom(1);
+  const clearFadeInTimer = useCallback(() => {
+    if (fadeInTimer.current) {
+      clearTimeout(fadeInTimer.current);
+      fadeInTimer.current = null;
+    }
   }, []);
 
-  // Switching mode resets the layout: weft starts expanded, warp starts collapsed.
+  // Clear the safety timer if the screen goes away mid-transition.
+  useEffect(() => clearFadeInTimer, [clearFadeInTimer]);
+
+  // Bring the loom back to full strength — once per zoom change.
+  const fadeIn = useCallback(() => {
+    if (!waitingForFadeIn.current) return;
+    waitingForFadeIn.current = false;
+    clearFadeInTimer();
+    Animated.timing(fadeAnim, {
+      toValue: 1,
+      duration: ZOOM_FADE_IN_MS,
+      useNativeDriver: true,
+    }).start();
+  }, [fadeAnim, clearFadeInTimer]);
+
+  // Back to 1x, with the view returned to the left edge. Cancels any zoom
+  // transition still running (its fade-out callback sees finished: false).
+  const resetZoom = useCallback(() => {
+    waitingForFadeIn.current = false;
+    clearFadeInTimer();
+    fadeAnim.stopAnimation();
+    fadeAnim.setValue(1);
+    pendingScrollX.current = 0;
+    setZoom(1);
+    setShownZoom(1);
+  }, [fadeAnim, clearFadeInTimer]);
+
+  // Leaving weft mode clears the selected row. The zoom is kept, so switching
+  // between warp and weft doesn't lose the user's place on the loom.
   useEffect(() => {
     if (tapMode === 'thread') setSelectedRowIndex(-1);
-    setExpanded(tapMode === 'row');
-    resetZoom();
-  }, [tapMode, resetZoom]);
+  }, [tapMode]);
 
-  // Reset always collapses the treadle grid, even if the mode didn't change
-  // (e.g. reset pressed while already in warp mode).
+  // Reset brings the zoom back to 1x, even if the mode didn't change.
   useEffect(() => {
-    if (resetKey > 0) {
-      setExpanded(false);
-      resetZoom();
-    }
+    if (resetKey > 0) resetZoom();
   }, [resetKey, resetZoom]);
 
-  // ── Treadle column width: normal vs. expanded ──────────
-  // Expanded width makes the 4 treadle columns span ~1/3 of the screen so the
-  // cells are comfortable to tap. Only the width grows — row height stays tied
-  // to the pattern grid, so the two grids remain vertically aligned.
-  const screenWidth = Dimensions.get('window').width;
-  const expandedTreadleCellWidth = useMemo(
-    () => Math.max(DH, Math.round(screenWidth / 3 / TREADLE_COUNT)),
-    [screenWidth],
-  );
-  const treadleCellWidth = expanded ? expandedTreadleCellWidth : DH;
+  // ── Cell widths follow the zoom ──────────
+  // At 1x the whole loom fits the screen (the parent sizes cellWidth for that).
+  // Treadle cells grow from DH (11.5px) at 1x to 46px at 4x.
+  const treadleCellWidth = DH * zoom;
   const treadleGridWidth = TREADLE_COUNT * treadleCellWidth;
-
-  // When expanded, shrink the pattern grid so the whole loom still fits on
-  // screen (no horizontal scroll). The pattern cell width is compressed to fill
-  // whatever room is left after the wider treadle band + gap + outer padding.
-  const patternCellWidth = useMemo(() => {
-    if (!expanded) return cellWidth * warpZoom;
-    const available = screenWidth - treadleGridWidth - GRID_GAP - 16; // 16 = outer scroll padding
-    const shrunk = Math.floor(available / WARP_COUNT);
-    // Never enlarge past the natural width; keep a sane minimum so cells stay tappable.
-    return Math.max(2, Math.min(cellWidth, shrunk));
-  }, [expanded, warpZoom, cellWidth, screenWidth, treadleGridWidth]);
+  const patternCellWidth = cellWidth * zoom;
 
   const patternGridWidth = WARP_COUNT * patternCellWidth;
   const totalWidth = patternGridWidth + GRID_GAP + treadleGridWidth;
 
-  // The Skia canvas can't resize smoothly (its dimensions are discrete props),
-  // so animating the wrapper width clips the canvas mid-transition. Instead the
-  // band snaps to its new width while a quick opacity crossfade hides the jump.
-  const fadeAnim = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    Animated.sequence([
-      Animated.timing(fadeAnim, { toValue: 0.25, duration: 90, useNativeDriver: true }),
-      Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }),
-    ]).start();
-  }, [treadleGridWidth, fadeAnim]);
-
-  // Slider moved to a new step. Work out where the view should scroll so the
-  // point that was in the middle of the screen is still in the middle once the
-  // threads have spread out; the scroll itself happens in
-  // handleContentSizeChange, after the wider grid has laid out.
-  const handleZoomChange = useCallback(
+  // Finger lifted off the slider: dim the loom, then apply the new zoom.
+  // The scroll target keeps the point in the middle of the screen in the
+  // middle once the grids have spread out; the scroll itself (and the fade
+  // back in) happens in handleContentSizeChange, after the grids have laid out.
+  const handleSlidingComplete = useCallback(
     (next: number) => {
-      if (next === warpZoom) return;
+      setShownZoom(next);
+      if (next === zoom) {
+        // Dragged back to where the loom already is — cancel any transition
+        // still dimming (its callback sees finished: false) and undim.
+        if (waitingForFadeIn.current) {
+          fadeAnim.stopAnimation();
+          fadeIn();
+        }
+        return;
+      }
       const viewport = viewportWidthRef.current;
       const centre = scrollXRef.current + viewport / 2 - LOOM_SCROLL_PAD;
-      pendingScrollX.current =
-        centre * (next / warpZoom) + LOOM_SCROLL_PAD - viewport / 2;
-      setWarpZoom(next);
+      const target = centre * (next / zoom) + LOOM_SCROLL_PAD - viewport / 2;
+
+      waitingForFadeIn.current = true;
+      Animated.timing(fadeAnim, {
+        toValue: ZOOM_DIM_OPACITY,
+        duration: ZOOM_FADE_OUT_MS,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        // Interrupted by a newer zoom or by Reset — that one takes over.
+        if (!finished) return;
+        pendingScrollX.current = target;
+        setZoom(next);
+        // Safety net: never leave the loom dimmed if no redraw reports back.
+        clearFadeInTimer();
+        fadeInTimer.current = setTimeout(fadeIn, ZOOM_FADE_FALLBACK_MS);
+      });
     },
-    [warpZoom],
+    [zoom, fadeAnim, fadeIn, clearFadeInTimer],
   );
 
+  // Runs every time the loom changes width. Scrolls to the zoom's target if one
+  // is waiting, and always keeps the view inside the loom. A fast slider drag
+  // can use up the target early, and Android doesn't pull the view back when
+  // the content shrinks, so without this clamp the view can be left scrolled
+  // past the end (an empty gap on the right, e.g. after 4x → 1x).
   const handleContentSizeChange = useCallback((contentWidth: number) => {
-    if (pendingScrollX.current === null) return;
     const maxX = Math.max(0, contentWidth - viewportWidthRef.current);
-    const x = Math.min(Math.max(0, pendingScrollX.current), maxX);
+    const zoomApplied = pendingScrollX.current !== null;
+    const wanted = pendingScrollX.current ?? scrollXRef.current;
     pendingScrollX.current = null;
+    const x = Math.min(Math.max(0, wanted), maxX);
     scrollXRef.current = x;
     loomScrollRef.current?.scrollTo({ x, animated: false });
-  }, []);
+    // The new zoom is drawn and in place: give Skia a frame to paint, then
+    // fade back in (fadeIn does nothing unless a zoom transition is waiting).
+    if (zoomApplied) requestAnimationFrame(fadeIn);
+  }, [fadeIn]);
 
   // Use fixed gridHeight for the outer container so layout doesn't shift
   const loomTopPad = LOOM_TOP_PAD;
@@ -179,15 +217,6 @@ export const WeavingLoom = React.memo(function WeavingLoom({
   // Touch handler for treadling grid — content draws from bottom up
   const handleTreadleTouch = useCallback(
     (e: GestureResponderEvent) => {
-      // First tap while collapsed only pops the band out — it does NOT toggle a
-      // treadle. This stops accidental edits from a guess at the tiny collapsed
-      // cells; you open the band first, then work on the comfortable wide cells.
-      if (!expanded) {
-        setExpanded(true);
-        resetZoom();
-        return;
-      }
-
       const x = e.nativeEvent.locationX;
       const y = e.nativeEvent.locationY;
       const col = Math.floor(x / treadleCellWidth);
@@ -202,7 +231,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
         onToggleTreadle(row, col);
       }
     },
-    [expanded, treadleCellWidth, cellHeight, loomTopPad, gridHeight, sNum, onToggleTreadle, resetZoom],
+    [treadleCellWidth, cellHeight, loomTopPad, gridHeight, sNum, onToggleTreadle],
   );
 
   // Touch handler for pattern grid — behaviour depends on tapMode
@@ -211,12 +240,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
       const x = e.nativeEvent.locationX;
       const y = e.nativeEvent.locationY;
 
-      // Tapping back on the main workspace collapses the expanded treadle grid.
-      setExpanded(false);
-
       if (tapMode === 'thread') {
-        if (expanded) return;
-
         // Thread mode: tap colors that warp column; tap same column again to deselect
         const col = Math.floor(x / patternCellWidth);
         if (col >= 0 && col < WARP_COUNT) {
@@ -237,7 +261,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
         }
       }
     },
-    [expanded, tapMode, selectedWarpIndex, patternCellWidth, cellHeight, loomTopPad, gridHeight, sNum, onColorWarp, onResetWarp, onSelectWarp],
+    [tapMode, selectedWarpIndex, patternCellWidth, cellHeight, loomTopPad, gridHeight, sNum, onColorWarp, onResetWarp, onSelectWarp],
   );
 
   // Treadle column numbers
@@ -264,7 +288,8 @@ export const WeavingLoom = React.memo(function WeavingLoom({
         scrollEventThrottle={16}
         onContentSizeChange={handleContentSizeChange}
       >
-        <View style={{ width: totalWidth }}>
+        {/* Whole loom (frame, numbers, both grids) dims during a zoom change. */}
+        <Animated.View style={{ width: totalWidth, opacity: fadeAnim }}>
           {/* Loom frame + pattern grid area — full loom height with grid inset */}
           <View style={{ position: 'relative', height: loomCanvasHeight }}>
             {/* LoomFrame SVG — spikes protrude above and below the grid, matching web */}
@@ -328,9 +353,9 @@ export const WeavingLoom = React.memo(function WeavingLoom({
                 zIndex: 1,
               }}
             >
-              {/* Pattern + treadle resize together on expand; fade the whole
-                  row as one unit so the Skia canvas resize is hidden. */}
-              <Animated.View style={{ flexDirection: 'row', opacity: fadeAnim }}>
+              {/* Pattern grid + gap + treadle grid, side by side. Both grids
+                  widen together with the zoom slider. */}
+              <View style={{ flexDirection: 'row' }}>
                 {/* Pattern grid — tap to open floater */}
                 <Pressable onPress={handlePatternTouch}>
                   <SkiaPatternGrid
@@ -350,7 +375,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
                 {/* Gap */}
                 <View style={{ width: GRID_GAP }} />
 
-                {/* Treadling grid (touch area) — widens when expanded for easier tapping */}
+                {/* Treadling grid (touch area) — widens with the zoom for easier tapping */}
                 <View style={{ width: treadleGridWidth }}>
                   <Pressable onPress={handleTreadleTouch}>
                     <SkiaTreadleGrid
@@ -364,7 +389,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
                     />
                   </Pressable>
                 </View>
-              </Animated.View>
+              </View>
             </View>
 
             {/* Treadle column numbers (bottom) — positioned just below the grid */}
@@ -397,30 +422,29 @@ export const WeavingLoom = React.memo(function WeavingLoom({
               ))}
             </View>
           </View>
-        </View>
+        </Animated.View>
       </ScrollView>
 
-      {/* Zoom slider — warp mode only. In weft mode it stays in the layout but
-          hidden, so the controls below don't jump when the mode changes.
-          Disabled while the treadle grid is expanded (zoom is 1x then). */}
-      <View style={[styles.zoomRow, tapMode !== 'thread' && styles.zoomRowHidden]}>
+      {/* Zoom slider — works in both warp and weft mode and widens both grids.
+          The label follows the finger; the loom changes when the finger lifts. */}
+      <View style={styles.zoomRow}>
         <ThemedText style={[styles.zoomText, { color: Colors[scheme].textSecondary }]}>
           zoom
         </ThemedText>
         <Slider
           style={styles.zoomSlider}
           minimumValue={1}
-          maximumValue={MAX_WARP_ZOOM}
+          maximumValue={MAX_ZOOM}
           step={0.5}
-          value={warpZoom}
-          onValueChange={handleZoomChange}
-          disabled={expanded}
+          value={shownZoom}
+          onValueChange={setShownZoom}
+          onSlidingComplete={handleSlidingComplete}
           minimumTrackTintColor="#708df4"
           maximumTrackTintColor="#C4E9F2"
           thumbTintColor="#708df4"
         />
         <ThemedText style={[styles.zoomText, styles.zoomValue, { color: Colors[scheme].textSecondary }]}>
-          {warpZoom}x
+          {shownZoom}x
         </ThemedText>
       </View>
     </View>
@@ -437,10 +461,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     marginTop: 4,
     gap: 8,
-  },
-  zoomRowHidden: {
-    opacity: 0,
-    pointerEvents: 'none',
   },
   zoomSlider: {
     flex: 1,

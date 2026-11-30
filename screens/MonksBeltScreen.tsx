@@ -72,7 +72,7 @@ export function MonksBeltScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      // Re-entering the tab defaults to warp mode (treadle grid not expanded).
+      // Re-entering the tab defaults to warp mode.
       setTapMode('thread');
       // Reset the bottom-first view on every re-entry (e.g. switching patterns).
       resetViewToBottom();

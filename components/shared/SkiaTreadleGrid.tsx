@@ -13,7 +13,7 @@ type Props = {
   topOffset?: number;
   /** Row index to highlight (-1 = none) — mirrors the pattern grid selection */
   selectedRowIndex?: number;
-  /** Width of each treadle column. Defaults to DH; widened when the grid is expanded. */
+  /** Width of each treadle column. Defaults to DH; grows with the loom zoom slider. */
   cellWidth?: number;
 };
 
