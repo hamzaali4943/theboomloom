@@ -1,5 +1,5 @@
 import { useFocusEffect } from '@react-navigation/native';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
@@ -27,20 +27,28 @@ import {
 import { useKrokbragdState } from '@/components/krokbragd/useKrokbragdState';
 import { ColorPickerModal } from '@/components/shared/ColorPickerModal';
 import { LOOM_BOTTOM_PAD, LOOM_TOP_PAD, LoomFrame } from '@/components/shared/LoomFrame';
+import { LoomZoomSlider } from '@/components/shared/LoomZoomSlider';
+import { LOOM_SCROLL_PAD, useLoomZoom } from '@/components/shared/useLoomZoom';
 import { useDesignLoad } from '@/context/DesignLoadContext';
 import type { KrokbragdSnapshot } from '@/types/saved-design';
 import { saveDesign } from '@/utils/saveDesign';
 
 const GRID_GAP = Math.round(1.0 * DH);
+// Extra pixels the warp threads reach up into the spike band (passed to
+// SkiaKrokbragdGrid as topExtend). Added to loomTopPad so warp threads start
+// exactly at the spike base and top and bottom spikes look the same height.
+const KB_TOP_EXTEND = 0;
+// Horizontal step between the staggered treadle columns, as a share of the
+// column width (matches SkiaKrokbragdTreadleGrid: cellWidth + hshift).
+const TREADLE_COL_STEP_RATIO = 1 + 8.33 / 16.67;
+const TREADLE_NUMBERS = [1, 2, 3];
 
 export function KrokbragdScreen() {
   const scheme = useColorScheme() ?? 'light';
   const [colorPickerVisible, setColorPickerVisible] = useState(false);
+  // Yellow row highlight: tap the pattern to mark a row in both grids, tap it
+  // again to clear it.
   const [selectedRowIndex, setSelectedRowIndex] = useState(-1);
-  // The first tap on the treadle grid only pops it out to ~1/3 of the screen for
-  // easier tapping; once expanded, taps toggle treadles. Tapping the pattern
-  // workspace collapses it back.
-  const [expanded, setExpanded] = useState(false);
   const { pendingLoad, clearPendingLoad } = useDesignLoad();
 
   // Weaving builds from the bottom up, so start the view resting at the bottom
@@ -71,51 +79,19 @@ export function KrokbragdScreen() {
 
   const screenWidth = Dimensions.get('window').width;
 
-  // Natural (collapsed) treadle band width — drives the base pattern cell width.
+  // ── 1x sizes ──────────
+  // At 1x the whole loom fits the screen width. The zoom slider multiplies
+  // these for drawing only; the row count (sNum) always comes from the 1x
+  // gridHeight, so zooming never changes the design.
   const naturalTreadleGridWidth = getKrokbragdTreadleGridWidth();
-
-  // Treadle column width: DH normally, widened when expanded so the staggered
-  // treadle band spans ~1/3 of the screen.
-  const expandedTreadleCellWidth = useMemo(() => {
-    // Invert getKrokbragdTreadleGridWidth() for a target width of screenWidth/3:
-    // width = tr*cw + (tr-1)*hshift, hshift = (8.33/16.67)*cw → width = cw*(tr + (tr-1)*ratio)
-    const ratio = 8.33 / 16.67;
-    const factor = 3 + 2 * ratio; // KB_TREADLE_COUNT = 3
-    return Math.max(DH, Math.round(screenWidth / 3 / factor));
-  }, [screenWidth]);
-  const treadleCellWidth = expanded ? expandedTreadleCellWidth : DH;
-  const treadleGridWidth = getKrokbragdTreadleGridWidth(treadleCellWidth);
-
-  // Base pattern cell width uses the natural treadle band so the collapsed
-  // layout is unchanged. When expanded, the pattern grid compresses to fit.
-  const baseCellWidth = useMemo(
-    () => Math.floor((screenWidth - 16 - GRID_GAP - naturalTreadleGridWidth) / KB_WARP_COUNT),
+  const cellWidth = useMemo(
+    () => Math.floor((screenWidth - 2 * LOOM_SCROLL_PAD - GRID_GAP - naturalTreadleGridWidth) / KB_WARP_COUNT),
     [screenWidth, naturalTreadleGridWidth],
   );
-  const cellWidth = useMemo(() => {
-    if (!expanded) return baseCellWidth;
-    const available = screenWidth - treadleGridWidth - GRID_GAP - 16;
-    const shrunk = Math.floor(available / KB_WARP_COUNT);
-    return Math.max(2, Math.min(baseCellWidth, shrunk));
-  }, [expanded, baseCellWidth, screenWidth, treadleGridWidth]);
-
-  // gridHeight stays tied to the natural cell width so the loom height (and the
-  // treadle/pattern row alignment) does not jump when expanding.
   const gridHeight = useMemo(
-    () => Math.round(KB_WARP_COUNT * baseCellWidth * PATTERN_ASPECT),
-    [baseCellWidth],
+    () => Math.round(KB_WARP_COUNT * cellWidth * PATTERN_ASPECT),
+    [cellWidth],
   );
-
-  // The Skia canvas can't resize smoothly (its dimensions are discrete props),
-  // so animating the wrapper width clips the canvas mid-transition. Instead the
-  // band snaps to its new width while a quick opacity crossfade hides the jump.
-  const fadeAnim = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    Animated.sequence([
-      Animated.timing(fadeAnim, { toValue: 0.25, duration: 90, useNativeDriver: true }),
-      Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }),
-    ]).start();
-  }, [treadleGridWidth, fadeAnim]);
 
   const {
     selectedColor,
@@ -132,10 +108,46 @@ export function KrokbragdScreen() {
     getSnapshot,
   } = useKrokbragdState(gridHeight);
 
+  // The loom window is always the 1x loom height, so zooming never moves the
+  // slider and controls below it. When zoomed, the loom scrolls inside it.
+  const loomTopPad = LOOM_TOP_PAD + KB_TOP_EXTEND;
+  const loomBottomPad = LOOM_BOTTOM_PAD;
+  const windowHeight = loomTopPad + gridHeight + loomBottomPad;
+
+  // Loom zoom: 1x–3x, the same slider and behaviour as the other patterns
+  // (see useLoomZoom). It replaces the old tap-to-pop-out treadle grid.
+  const {
+    zoom,
+    shownZoom,
+    setShownZoom,
+    fadeAnim,
+    hScrollRef,
+    vScrollRef,
+    onHScrollLayout,
+    onHScroll,
+    onHContentSizeChange,
+    onVScroll,
+    onVContentSizeChange,
+    onSlidingComplete,
+    resetZoom,
+  } = useLoomZoom({ windowHeight, topPad: loomTopPad });
+
+  // ── Sizes follow the zoom ──────────
+  // Both grids grow together, in width and height. The staggered treadle
+  // columns keep their shape: their step and offsets are shares of the cell
+  // size, so they scale with it.
+  const treadleCellWidth = DH * zoom;
+  const treadleGridWidth = getKrokbragdTreadleGridWidth(treadleCellWidth);
+  const treadleColStep = treadleCellWidth * TREADLE_COL_STEP_RATIO;
+  const patternCellWidth = cellWidth * zoom;
+  const patternGridWidth = KB_WARP_COUNT * patternCellWidth;
+  const totalWidth = patternGridWidth + GRID_GAP + treadleGridWidth;
+  const rowHeight = cellHeight * zoom;
+  const zoomedGridHeight = gridHeight * zoom;
+  const loomCanvasHeight = loomTopPad + zoomedGridHeight + loomBottomPad;
+
   useFocusEffect(
     useCallback(() => {
-      // Re-entering the tab starts in normal mode (treadle grid collapsed).
-      setExpanded(false);
       setSelectedRowIndex(-1);
       // Reset the bottom-first view on every re-entry (e.g. switching patterns).
       resetViewToBottom();
@@ -152,55 +164,35 @@ export function KrokbragdScreen() {
       .catch((err) => Alert.alert('Cannot Save', err?.message ?? 'Could not save the design.'));
   }, [getSnapshot]);
 
-  // Loom frame dimensions
-  // KB_TOP_EXTEND matches the topExtend passed to SkiaKrokbragdGrid (default=5).
-  // Adding it to loomTopPad ensures warp threads start exactly at the spike base
-  // so top and bottom spikes appear the same visual height.
-  const KB_TOP_EXTEND = 0;
-  const patternGridWidth = KB_WARP_COUNT * cellWidth;
-  const loomTopPad = LOOM_TOP_PAD + KB_TOP_EXTEND;
-  const loomBottomPad = LOOM_BOTTOM_PAD;
-  const loomCanvasHeight = loomTopPad + gridHeight + loomBottomPad;
-  const totalWidth = patternGridWidth + GRID_GAP + treadleGridWidth;
-
-  // Touch handler for the staggered treadle grid
+  // Tap a box in the staggered treadle grid: turn it on or off straight away.
   const handleTreadleTouch = useCallback(
     (e: GestureResponderEvent) => {
-      // First tap while collapsed only pops the band out — it does NOT toggle a
-      // treadle. This stops accidental edits from a guess at the tiny collapsed
-      // cells; you open the band first, then work on the comfortable wide cells.
-      if (!expanded) {
-        setExpanded(true);
-        return;
-      }
-
-      const x = e.nativeEvent.locationX;
-      const y = e.nativeEvent.locationY;
-      const hit = getKrokbragdTreadleHitTest(x, y, loomTopPad, gridHeight, treadleCellWidth);
+      const hit = getKrokbragdTreadleHitTest(
+        e.nativeEvent.locationX,
+        e.nativeEvent.locationY,
+        loomTopPad,
+        zoomedGridHeight,
+        treadleCellWidth,
+        rowHeight,
+      );
       if (hit && hit.row >= 0 && hit.row < sNum) {
         toggleTreadle(hit.row, hit.col);
       }
     },
-    [expanded, loomTopPad, gridHeight, sNum, treadleCellWidth, toggleTreadle],
+    [loomTopPad, zoomedGridHeight, treadleCellWidth, rowHeight, sNum, toggleTreadle],
   );
 
-  // Touch handler for pattern grid — row selection only (no warp coloring)
+  // Tap the pattern: mark or unmark a row (yellow highlight in both grids).
   const handlePatternTouch = useCallback(
     (e: GestureResponderEvent) => {
       const y = e.nativeEvent.locationY;
-      // Tapping back on the main workspace collapses the expanded treadle grid.
-      setExpanded(false);
-      const row = Math.floor((loomTopPad + gridHeight - y) / cellHeight);
+      const row = Math.floor((loomTopPad + zoomedGridHeight - y) / rowHeight);
       if (row >= 0 && row < sNum) {
         setSelectedRowIndex((prev) => (prev === row ? -1 : row));
       }
     },
-    [loomTopPad, gridHeight, cellHeight, sNum],
+    [loomTopPad, zoomedGridHeight, rowHeight, sNum],
   );
-
-  // Treadle column numbers (1, 2, 3) — positioned to match staggered columns
-  const treadleColStep = treadleCellWidth + treadleCellWidth * (8.33 / 16.67); // cellWidth + hshift
-  const treadleNumbers = [1, 2, 3];
 
   const handleReset = useCallback(() => {
     Alert.alert(
@@ -212,15 +204,15 @@ export function KrokbragdScreen() {
           text: 'Reset',
           style: 'destructive',
           onPress: () => {
-            // Reset returns to the original collapsed layout.
-            setExpanded(false);
+            // Reset also brings the zoom back to 1x.
+            resetZoom();
             setSelectedRowIndex(-1);
             resetAll();
           },
         },
       ],
     );
-  }, [resetAll]);
+  }, [resetAll, resetZoom]);
 
   const openColorPicker = useCallback(() => setColorPickerVisible(true), []);
   const closeColorPicker = useCallback(() => setColorPickerVisible(false), []);
@@ -228,6 +220,45 @@ export function KrokbragdScreen() {
     setSelectedColor(c);
     setColorPickerVisible(false);
   }, [setSelectedColor]);
+
+  // Treadle column numbers (1, 2, 3), pinned to the top or bottom edge of the
+  // loom window so they stay visible wherever the loom is scrolled. At 1x
+  // they sit exactly where they always have; when zoomed they get the page
+  // background so they stay readable over the grid. Taps pass through to the
+  // treadle boxes underneath.
+  const renderTreadleNumbers = (top: number) => (
+    <View
+      style={{
+        position: 'absolute',
+        top,
+        left: patternGridWidth + GRID_GAP,
+        width: treadleGridWidth,
+        height: 16,
+        zIndex: 2,
+        pointerEvents: 'none',
+        backgroundColor: zoom > 1 ? Colors[scheme].background : 'transparent',
+      }}
+    >
+      {TREADLE_NUMBERS.map((num, i) => (
+        <ThemedText
+          key={num}
+          style={[
+            styles.treadleNum,
+            {
+              position: 'absolute',
+              left: i * treadleColStep,
+              width: treadleCellWidth,
+              color: Colors[scheme].textSecondary,
+              fontSize: Math.max(DH - 1, 8),
+              lineHeight: 14,
+            },
+          ]}
+        >
+          {num}
+        </ThemedText>
+      ))}
+    </View>
+  );
 
   return (
     <SafeScreen>
@@ -244,138 +275,110 @@ export function KrokbragdScreen() {
         contentContainerStyle={styles.content}
         onContentSizeChange={scrollToBottom}
       >
-        {/* Loom area with custom Krokbragd grids */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.outerScroll}
-        >
-          <View style={{ width: totalWidth }}>
-            <View style={{ position: 'relative', height: loomCanvasHeight }}>
-              {/* LoomFrame SVG behind */}
-              <View style={{ position: 'absolute', top: 0, left: 0, zIndex: 0, pointerEvents: 'none' }}>
-                <LoomFrame
-                  loomWidth={patternGridWidth}
-                  canvasHeight={loomCanvasHeight}
-                  spikeSpacing={cellWidth * 2}
-                  spikeHeight={18}
-                />
-              </View>
-
-              {/* Treadle column numbers (top) */}
-              <View
-                style={{
-                  position: 'absolute',
-                  top: loomTopPad - 26,
-                  left: patternGridWidth + GRID_GAP,
-                  width: treadleGridWidth,
-                  height: 16,
-                  zIndex: 2,
-                }}
+        {/* Loom + zoom slider, kept together (same spacing as the other
+            patterns). */}
+        <View>
+          <ScrollView
+            ref={hScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.outerScroll}
+            onLayout={onHScrollLayout}
+            onScroll={onHScroll}
+            scrollEventThrottle={16}
+            onContentSizeChange={onHContentSizeChange}
+          >
+            {/* The loom window: fixed at the 1x loom height. The whole loom
+                dims during a zoom change. This outer scroll moves it
+                left/right; the inner one moves it up/down. */}
+            <Animated.View style={{ width: totalWidth, height: windowHeight, opacity: fadeAnim }}>
+              {/* Up/down scroll inside the window. Off at 1x, where the loom
+                  fits and a drag on it scrolls the page as before. */}
+              <ScrollView
+                ref={vScrollRef}
+                style={{ height: windowHeight }}
+                nestedScrollEnabled
+                scrollEnabled={zoom > 1}
+                showsVerticalScrollIndicator={false}
+                onScroll={onVScroll}
+                scrollEventThrottle={16}
+                onContentSizeChange={onVContentSizeChange}
               >
-                {treadleNumbers.map((num, i) => (
-                  <ThemedText
-                    key={i}
-                    style={[
-                      styles.treadleNum,
-                      {
-                        position: 'absolute',
-                        left: i * treadleColStep,
-                        width: treadleCellWidth,
-                        color: Colors[scheme].textSecondary,
-                        fontSize: Math.max(DH - 1, 8),
-                        lineHeight: 14,
-                      },
-                    ]}
-                  >
-                    {num}
-                  </ThemedText>
-                ))}
-              </View>
-
-              {/* Grid area: custom pattern grid + gap + custom treadle grid */}
-              <View
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: loomCanvasHeight,
-                  zIndex: 1,
-                }}
-              >
-                {/* Pattern + treadle resize together on expand; fade the whole
-                    row as one unit so the Skia canvas resize is hidden. */}
-                <Animated.View style={{ flexDirection: 'row', opacity: fadeAnim }}>
-                  {/* Krokbragd pattern grid (display only, row selection) */}
-                  <Pressable onPress={handlePatternTouch}>
-                    <SkiaKrokbragdGrid
-                      S={S}
-                      colorCells={colorCells}
-                      colorWa={colorWa}
-                      sNum={sNum}
-                      cellWidth={cellWidth}
-                      cellHeight={cellHeight}
-                      gridHeight={gridHeight}
-                      topOffset={loomTopPad}
-                      topExtend={KB_TOP_EXTEND}
-                      selectedRowIndex={selectedRowIndex}
+                <View style={{ position: 'relative', height: loomCanvasHeight }}>
+                  {/* LoomFrame SVG behind */}
+                  <View style={{ position: 'absolute', top: 0, left: 0, zIndex: 0, pointerEvents: 'none' }}>
+                    <LoomFrame
+                      loomWidth={patternGridWidth}
+                      canvasHeight={loomCanvasHeight}
+                      spikeSpacing={patternCellWidth * 2}
+                      spikeHeight={18}
                     />
-                  </Pressable>
-
-                  {/* Gap */}
-                  <View style={{ width: GRID_GAP }} />
-
-                  {/* Krokbragd staggered treadle grid — widens when expanded */}
-                  <View style={{ width: treadleGridWidth }}>
-                    <Pressable onPress={handleTreadleTouch}>
-                      <SkiaKrokbragdTreadleGrid
-                        S={S}
-                        colorCells={colorCells}
-                        sNum={sNum}
-                        gridHeight={gridHeight}
-                        topOffset={loomTopPad}
-                        selectedRowIndex={selectedRowIndex}
-                        cellWidth={treadleCellWidth}
-                      />
-                    </Pressable>
                   </View>
-                </Animated.View>
-              </View>
 
-              {/* Treadle column numbers (bottom) */}
-              <View
-                style={{
-                  position: 'absolute',
-                  top: loomTopPad + gridHeight,
-                  left: patternGridWidth + GRID_GAP,
-                  width: treadleGridWidth,
-                  height: 16,
-                  zIndex: 2,
-                }}
-              >
-                {treadleNumbers.map((num, i) => (
-                  <ThemedText
-                    key={i}
-                    style={[
-                      styles.treadleNum,
-                      {
-                        position: 'absolute',
-                        left: i * treadleColStep,
-                        width: treadleCellWidth,
-                        color: Colors[scheme].textSecondary,
-                        fontSize: Math.max(DH - 1, 8),
-                        lineHeight: 14,
-                      },
-                    ]}
+                  {/* Grid area: custom pattern grid + gap + custom treadle grid */}
+                  <View
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: loomCanvasHeight,
+                      zIndex: 1,
+                    }}
                   >
-                    {num}
-                  </ThemedText>
-                ))}
-              </View>
-            </View>
-          </View>
-        </ScrollView>
+                    <View style={{ flexDirection: 'row' }}>
+                      {/* Krokbragd pattern grid (display only, row highlight) */}
+                      <Pressable onPress={handlePatternTouch}>
+                        <SkiaKrokbragdGrid
+                          S={S}
+                          colorCells={colorCells}
+                          colorWa={colorWa}
+                          sNum={sNum}
+                          cellWidth={patternCellWidth}
+                          cellHeight={rowHeight}
+                          gridHeight={zoomedGridHeight}
+                          topOffset={loomTopPad}
+                          topExtend={KB_TOP_EXTEND}
+                          selectedRowIndex={selectedRowIndex}
+                        />
+                      </Pressable>
+
+                      {/* Gap */}
+                      <View style={{ width: GRID_GAP }} />
+
+                      {/* Krokbragd staggered treadle grid — grows with the zoom */}
+                      <View style={{ width: treadleGridWidth }}>
+                        <Pressable onPress={handleTreadleTouch}>
+                          <SkiaKrokbragdTreadleGrid
+                            S={S}
+                            colorCells={colorCells}
+                            sNum={sNum}
+                            gridHeight={zoomedGridHeight}
+                            topOffset={loomTopPad}
+                            selectedRowIndex={selectedRowIndex}
+                            cellWidth={treadleCellWidth}
+                            cellHeight={rowHeight}
+                          />
+                        </Pressable>
+                      </View>
+                    </View>
+                  </View>
+                </View>
+              </ScrollView>
+
+              {/* Treadle numbers: top one above the staggered columns, bottom
+                  one just below the grid (window coordinates). */}
+              {renderTreadleNumbers(loomTopPad - 26)}
+              {renderTreadleNumbers(loomTopPad + gridHeight)}
+            </Animated.View>
+          </ScrollView>
+
+          <LoomZoomSlider
+            value={shownZoom}
+            onValueChange={setShownZoom}
+            onSlidingComplete={onSlidingComplete}
+          />
+        </View>
 
         {/* Current color button sits below the loom, near your focus at the
             bottom of the weave. */}
@@ -452,7 +455,7 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   outerScroll: {
-    paddingHorizontal: 8,
+    paddingHorizontal: LOOM_SCROLL_PAD,
   },
   colorBtnRow: {
     flexDirection: 'row',
@@ -472,10 +475,6 @@ const styles = StyleSheet.create({
   },
   colorHint: {
     fontSize: 12,
-  },
-  numbersRow: {
-    flexDirection: 'row',
-    height: 16,
   },
   treadleNum: {
     textAlign: 'center',

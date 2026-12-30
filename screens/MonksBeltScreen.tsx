@@ -1,6 +1,10 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Alert, Dimensions, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, Dimensions, Pressable, StyleSheet, View } from 'react-native';
+import type { ScrollView as RNScrollView } from 'react-native';
+// The gesture-handler ScrollView, so a draw-mode slide on the loom can stop
+// the page from scrolling (see WeavingLoom pageScrollRef).
+import { ScrollView } from 'react-native-gesture-handler';
 
 import { SafeScreen } from '@/components/shared/SafeScreen';
 import { Header } from '@/components/shared/Header';
@@ -9,8 +13,15 @@ import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 import { useMonksBeltState } from '@/components/monks-belt/useMonksBeltState';
-import { WARP_COUNT, TREADLE_COUNT, DH, PATTERN_ASPECT } from '@/components/monks-belt/monks-belt-data';
+import {
+  WARP_COUNT,
+  TREADLE_COUNT,
+  DH,
+  PATTERN_ASPECT,
+  MB_DEFAULT_WARP_COLOR,
+} from '@/components/monks-belt/monks-belt-data';
 import { ColorPickerModal } from '@/components/shared/ColorPickerModal';
+import { ColorAllWarpsButton } from '@/components/shared/ColorAllWarpsButton';
 import { WeavingLoom } from '@/components/shared/WeavingLoom';
 import { TreadlingSequence } from '@/components/shared/TreadlingSequence';
 import { useDesignLoad } from '@/context/DesignLoadContext';
@@ -24,6 +35,8 @@ export function MonksBeltScreen() {
   const scheme = useColorScheme() ?? 'light';
   const [colorPickerVisible, setColorPickerVisible] = useState(false);
   const [tapMode, setTapMode] = useState<'thread' | 'row'>('thread');
+  // Draw switch under the loom. Starts off (normal scrolling) every time.
+  const [drawMode, setDrawMode] = useState(false);
   // Bumped on reset to force the treadle grid back to collapsed.
   const [resetKey, setResetKey] = useState(0);
   const { pendingLoad, clearPendingLoad } = useDesignLoad();
@@ -31,7 +44,7 @@ export function MonksBeltScreen() {
   // Weaving builds from the bottom up, so start the view resting at the bottom
   // of the loom (row 0) instead of the top. Scroll to the end once the content
   // has laid out; the guard keeps later content changes from yanking the view.
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<RNScrollView>(null);
   const didInitialScroll = useRef(false);
   const scrollToBottom = useCallback(() => {
     if (didInitialScroll.current) return;
@@ -62,6 +75,9 @@ export function MonksBeltScreen() {
     treadlingSequence,
     colorWarp,
     resetWarp,
+    colorAllWarps,
+    drawWarps,
+    drawTreadles,
     toggleTreadle,
     setSelectedColor,
     setSelectedWarp,
@@ -72,8 +88,9 @@ export function MonksBeltScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      // Re-entering the tab defaults to warp mode.
+      // Re-entering the tab defaults to warp mode and scroll mode.
       setTapMode('thread');
+      setDrawMode(false);
       // Reset the bottom-first view on every re-entry (e.g. switching patterns).
       resetViewToBottom();
       if (pendingLoad?.patternType === 'monks-belt') {
@@ -99,8 +116,10 @@ export function MonksBeltScreen() {
           text: 'Reset',
           style: 'destructive',
           onPress: () => {
-            // Reset returns to the default warp mode and collapsed layout.
+            // Reset returns to the default warp mode, scroll mode and
+            // collapsed layout.
             setTapMode('thread');
+            setDrawMode(false);
             setResetKey((k) => k + 1);
             resetAll();
           },
@@ -148,32 +167,50 @@ export function MonksBeltScreen() {
           cellHeight={loomData.cellHeight}
           gridHeight={gridHeight}
           selectedWarpIndex={loomData.selectedWarpIndex}
+          selectedColor={selectedColor}
+          defaultWarpColor={MB_DEFAULT_WARP_COLOR}
           tapMode={tapMode}
+          drawMode={drawMode}
+          onDrawModeChange={setDrawMode}
+          pageScrollRef={scrollRef}
           resetKey={resetKey}
           onColorWarp={colorWarp}
           onResetWarp={resetWarp}
           onSelectWarp={setSelectedWarp}
           onToggleTreadle={toggleTreadle}
+          onDrawWarps={drawWarps}
+          onDrawTreadles={drawTreadles}
         />
 
         {/* Color + mode controls sit below the loom, near your focus at the
-            bottom of the weave. */}
-        <Pressable onPress={openColorPicker} style={styles.colorBtnRow}>
-          <View
-            style={[
-              styles.colorCircle,
-              { backgroundColor: selectedColor, borderColor: '#708df4' },
-            ]}
-          />
-          <View>
-            <ThemedText style={styles.colorLabel}>current color</ThemedText>
-            <ThemedText
-              style={[styles.colorHint, { color: Colors[scheme].textSecondary }]}
-            >
-              tap to customize
-            </ThemedText>
-          </View>
-        </Pressable>
+            bottom of the weave. In warp mode the "color all warps" button
+            sits on the right of the same row. */}
+        <View style={styles.colorRow}>
+          <Pressable onPress={openColorPicker} style={styles.colorBtnRow}>
+            <View
+              style={[
+                styles.colorCircle,
+                { backgroundColor: selectedColor, borderColor: '#708df4' },
+              ]}
+            />
+            <View style={styles.colorLabels}>
+              <ThemedText style={styles.colorLabel}>current color</ThemedText>
+              <ThemedText
+                style={[styles.colorHint, { color: Colors[scheme].textSecondary }]}
+              >
+                tap to customize
+              </ThemedText>
+            </View>
+          </Pressable>
+          {tapMode === 'thread' && (
+            <ColorAllWarpsButton
+              color={selectedColor}
+              defaultColor={MB_DEFAULT_WARP_COLOR}
+              colorWa={loomData.colorWa}
+              onPress={colorAllWarps}
+            />
+          )}
+        </View>
 
         {/* Tap mode toggle */}
         <View style={styles.modeToggle}>
@@ -226,11 +263,21 @@ const styles = StyleSheet.create({
     paddingBottom: 70,
     gap: 16,
   },
+  colorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    gap: 10,
+  },
   colorBtnRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    paddingHorizontal: 16,
+    flexShrink: 1,
+  },
+  colorLabels: {
+    flexShrink: 1,
   },
   colorCircle: {
     width: 48,

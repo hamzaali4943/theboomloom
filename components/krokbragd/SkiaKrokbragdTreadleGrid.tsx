@@ -17,8 +17,10 @@ type Props = {
   gridHeight: number;
   topOffset?: number;
   selectedRowIndex?: number;
-  /** Width of each treadle column. Defaults to DH; widened when the grid is expanded. */
+  /** Width of each treadle column. Defaults to DH; grows with the loom zoom slider. */
   cellWidth?: number;
+  /** Height of each row. Defaults to ROW_HEIGHT; grows with the loom zoom slider. */
+  cellHeight?: number;
 };
 
 /**
@@ -34,9 +36,9 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
   topOffset = 0,
   selectedRowIndex = -1,
   cellWidth = DH,
+  cellHeight = CELL_HEIGHT,
 }: Props) {
   const resumeKey = useSkiaResumeKey();
-  const cellHeight = CELL_HEIGHT;
   const hshift = HSHIFT_RATIO * cellWidth;
   const vshift = VSHIFT_RATIO * cellHeight;
 
@@ -127,15 +129,15 @@ export function getKrokbragdTreadleGridWidth(cellWidth: number = DH) {
   return KB_TREADLE_COUNT * cellWidth + (KB_TREADLE_COUNT - 1) * hshift;
 }
 
-/** Exported for touch hit-testing */
+/** Exported for touch hit-testing. Pass the same (zoomed) sizes the grid is drawn with. */
 export function getKrokbragdTreadleHitTest(
   x: number,
   y: number,
   topOffset: number,
   gridHeight: number,
   cellWidth: number = DH,
+  cellHeight: number = CELL_HEIGHT,
 ): { row: number; col: number } | null {
-  const cellHeight = CELL_HEIGHT;
   const hshift = HSHIFT_RATIO * cellWidth;
   const vshift = VSHIFT_RATIO * cellHeight;
 

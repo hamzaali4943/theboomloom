@@ -13,6 +13,12 @@ import {
   type PatternIndex,
 } from './pattern-data';
 import type { WeavingSnapshot } from '@/types/saved-design';
+import {
+  allWarpsInColor,
+  drawTreadleCells,
+  drawWarpColumns,
+  type TreadleCell,
+} from '@/components/shared/draw-stroke';
 
 // ── State Shape ────────────────────────────────────────
 export interface WeavingState {
@@ -33,6 +39,9 @@ export interface WeavingState {
 type Action =
   | { type: 'COLOR_WARP'; column: number }
   | { type: 'RESET_WARP'; column: number }
+  | { type: 'COLOR_ALL_WARPS' }
+  | { type: 'DRAW_WARPS'; columns: number[]; erase: boolean }
+  | { type: 'DRAW_TREADLES'; cells: TreadleCell[]; erase: boolean }
   | { type: 'TOGGLE_TREADLE'; row: number; col: number }
   | { type: 'SET_COLOR'; color: string }
   | { type: 'SET_CELL_HEIGHT'; value: number }
@@ -100,6 +109,41 @@ function reducer(state: WeavingState, action: Action): WeavingState {
       newColorWa[action.column] = DEFAULT_WARP_COLOR;
       return { ...state, colorWa: newColorWa, selectedWarpIndex: -1 };
     }
+
+    // One tap paints all 40 warps in the current colour. It's a toggle: if
+    // they are all that colour already, the tap clears them back to grey
+    // (like tapping a single warp twice). Single warps can still be tapped
+    // afterwards to make stripes. The highlight is cleared so the next warp
+    // tap colours instead of resetting.
+    case 'COLOR_ALL_WARPS': {
+      const clear = allWarpsInColor(state.colorWa, state.selectedColor);
+      return {
+        ...state,
+        colorWa: Array(WARP_COUNT).fill(clear ? DEFAULT_WARP_COLOR : state.selectedColor),
+        selectedWarpIndex: -1,
+      };
+    }
+
+    // Draw mode: one finger slide over the warps (paint = current colour,
+    // erase = back to grey). One action per touch update, for all the warps
+    // the finger crossed since the last one.
+    case 'DRAW_WARPS': {
+      const color = action.erase ? DEFAULT_WARP_COLOR : state.selectedColor;
+      const colorWa = drawWarpColumns(state.colorWa, action.columns, color);
+      return colorWa ? { ...state, colorWa, selectedWarpIndex: -1 } : state;
+    }
+
+    // Draw mode: one finger slide over the sidebar. Each box does what a tap
+    // on it would do (see drawTreadleCells).
+    case 'DRAW_TREADLES':
+      return drawTreadleCells(
+        state,
+        action.cells,
+        action.erase,
+        (col) => PATTERN_ROWS[state.currentPattern][col],
+        WARP_COUNT,
+        TREADLE_COUNT,
+      );
 
     case 'TOGGLE_TREADLE': {
       const { row, col } = action;
@@ -237,6 +281,20 @@ export function useWeavingState(gridHeight?: number, initialPattern: PatternInde
     (col: number) => dispatch({ type: 'RESET_WARP', column: col }),
     [],
   );
+  const colorAllWarps = useCallback(
+    () => dispatch({ type: 'COLOR_ALL_WARPS' }),
+    [],
+  );
+  const drawWarps = useCallback(
+    (columns: number[], erase: boolean) =>
+      dispatch({ type: 'DRAW_WARPS', columns, erase }),
+    [],
+  );
+  const drawTreadles = useCallback(
+    (cells: TreadleCell[], erase: boolean) =>
+      dispatch({ type: 'DRAW_TREADLES', cells, erase }),
+    [],
+  );
   const toggleTreadle = useCallback(
     (row: number, col: number) =>
       dispatch({ type: 'TOGGLE_TREADLE', row, col }),
@@ -321,6 +379,9 @@ export function useWeavingState(gridHeight?: number, initialPattern: PatternInde
     treadlingSequence,
     colorWarp,
     resetWarp,
+    colorAllWarps,
+    drawWarps,
+    drawTreadles,
     toggleTreadle,
     setSelectedColor,
     setCellHeight,

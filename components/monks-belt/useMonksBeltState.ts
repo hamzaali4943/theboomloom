@@ -10,6 +10,12 @@ import {
 } from './monks-belt-data';
 import { LOOM_HEIGHT, ROW_HEIGHT } from '@/components/shared/weaving-data';
 import type { MonksBeltSnapshot } from '@/types/saved-design';
+import {
+  allWarpsInColor,
+  drawTreadleCells,
+  drawWarpColumns,
+  type TreadleCell,
+} from '@/components/shared/draw-stroke';
 
 // ── State Shape ────────────────────────────────────────
 export interface MonksBeltState {
@@ -29,6 +35,9 @@ export interface MonksBeltState {
 type Action =
   | { type: 'COLOR_WARP'; column: number }
   | { type: 'RESET_WARP'; column: number }
+  | { type: 'COLOR_ALL_WARPS' }
+  | { type: 'DRAW_WARPS'; columns: number[]; erase: boolean }
+  | { type: 'DRAW_TREADLES'; cells: TreadleCell[]; erase: boolean }
   | { type: 'TOGGLE_TREADLE'; row: number; col: number }
   | { type: 'SET_COLOR'; color: string }
   | { type: 'SET_GRID_HEIGHT'; value: number }
@@ -79,6 +88,34 @@ function reducer(state: MonksBeltState, action: Action): MonksBeltState {
       newColorWa[action.column] = MB_DEFAULT_WARP_COLOR;
       return { ...state, colorWa: newColorWa, selectedWarpIndex: -1 };
     }
+
+    // One tap paints all warps in the current colour; tapped again when they
+    // all are, it clears them back to grey (see useWeavingState).
+    case 'COLOR_ALL_WARPS': {
+      const clear = allWarpsInColor(state.colorWa, state.selectedColor);
+      return {
+        ...state,
+        colorWa: Array(WARP_COUNT).fill(clear ? MB_DEFAULT_WARP_COLOR : state.selectedColor),
+        selectedWarpIndex: -1,
+      };
+    }
+
+    // Draw mode slides (see useWeavingState).
+    case 'DRAW_WARPS': {
+      const color = action.erase ? MB_DEFAULT_WARP_COLOR : state.selectedColor;
+      const colorWa = drawWarpColumns(state.colorWa, action.columns, color);
+      return colorWa ? { ...state, colorWa, selectedWarpIndex: -1 } : state;
+    }
+
+    case 'DRAW_TREADLES':
+      return drawTreadleCells(
+        state,
+        action.cells,
+        action.erase,
+        (col) => MONKS_BELT_ROWS[col],
+        WARP_COUNT,
+        TREADLE_COUNT,
+      );
 
     case 'TOGGLE_TREADLE': {
       const { row, col } = action;
@@ -177,6 +214,20 @@ export function useMonksBeltState(gridHeight?: number) {
     (col: number) => dispatch({ type: 'RESET_WARP', column: col }),
     [],
   );
+  const colorAllWarps = useCallback(
+    () => dispatch({ type: 'COLOR_ALL_WARPS' }),
+    [],
+  );
+  const drawWarps = useCallback(
+    (columns: number[], erase: boolean) =>
+      dispatch({ type: 'DRAW_WARPS', columns, erase }),
+    [],
+  );
+  const drawTreadles = useCallback(
+    (cells: TreadleCell[], erase: boolean) =>
+      dispatch({ type: 'DRAW_TREADLES', cells, erase }),
+    [],
+  );
   const toggleTreadle = useCallback(
     (row: number, col: number) => dispatch({ type: 'TOGGLE_TREADLE', row, col }),
     [],
@@ -230,6 +281,9 @@ export function useMonksBeltState(gridHeight?: number) {
     treadlingSequence,
     colorWarp,
     resetWarp,
+    colorAllWarps,
+    drawWarps,
+    drawTreadles,
     toggleTreadle,
     setSelectedColor,
     setSelectedWarp,
