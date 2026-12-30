@@ -18,7 +18,7 @@
  * window) holding the loom canvas.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   type LayoutChangeEvent,
@@ -37,6 +37,22 @@ const ZOOM_FADE_IN_MS = 150;
 const ZOOM_DIM_OPACITY = 0.15;
 // Fade back in after this long even if the redraw never reports back.
 const ZOOM_FADE_FALLBACK_MS = 400;
+// A scroll sent as soon as the loom changes size can fall short: on Android
+// (new architecture) the new size reaches JS before the native scroll view
+// has grown, so the scroll is cut to the old size. From 1x that is 0, which
+// left the zoomed loom on its top-left corner instead of the bottom rows. So
+// the scroll is sent again once a frame, until the scroll view reports it has
+// arrived, for at most this many frames.
+const PLACE_MAX_FRAMES = 10;
+
+/** One scroll view's placement in progress (see placeScroll). */
+type Placement = {
+  /** Bumped by each new placement; an older one stops when it sees a newer number. */
+  generation: number;
+  placing: boolean;
+  /** Where it is going. */
+  target: number;
+};
 
 type Options = {
   /** Height of the loom window: the whole loom (pads included) at 1x. */
@@ -58,13 +74,27 @@ export function useLoomZoom({ windowHeight, topPad }: Options) {
 
   // Scroll bookkeeping, used to keep the middle of the view in place when the
   // zoom changes. Left/right is the outer scroll, up/down the loom window.
+  // scrollXRef / scrollYRef: where the scroll view last reported it is.
+  // pendingScroll*: a zoom's target, waiting for the loom to change size.
   const hScrollRef = useRef<ScrollView>(null);
   const scrollXRef = useRef(0);
   const viewportWidthRef = useRef(0);
   const pendingScrollX = useRef<number | null>(null);
+  const hPlace = useRef<Placement>({ generation: 0, placing: false, target: 0 });
   const vScrollRef = useRef<ScrollView>(null);
   const scrollYRef = useRef(0);
   const pendingScrollY = useRef<number | null>(null);
+  const vPlace = useRef<Placement>({ generation: 0, placing: false, target: 0 });
+
+  // Where each scroll is, or is on its way to.
+  const currentX = useCallback(
+    () => (hPlace.current.placing ? hPlace.current.target : scrollXRef.current),
+    [],
+  );
+  const currentY = useCallback(
+    () => (vPlace.current.placing ? vPlace.current.target : scrollYRef.current),
+    [],
+  );
 
   const clearFadeInTimer = useCallback(() => {
     if (fadeInTimer.current) {
@@ -119,12 +149,12 @@ export function useLoomZoom({ windowHeight, topPad }: Options) {
         return;
       }
       const viewport = viewportWidthRef.current;
-      const centre = scrollXRef.current + viewport / 2 - LOOM_SCROLL_PAD;
+      const centre = currentX() + viewport / 2 - LOOM_SCROLL_PAD;
       const target = centre * (next / zoom) + LOOM_SCROLL_PAD - viewport / 2;
       // Up/down: zooming in from 1x lands on the bottom rows, where weaving
       // starts (clamped to the very bottom later). From any other zoom, keep
       // the middle of the window in the middle, as for left/right.
-      const centreY = scrollYRef.current + windowHeight / 2 - topPad;
+      const centreY = currentY() + windowHeight / 2 - topPad;
       const targetY = zoom === 1
         ? Number.MAX_SAFE_INTEGER
         : centreY * (next / zoom) + topPad - windowHeight / 2;
@@ -145,34 +175,66 @@ export function useLoomZoom({ windowHeight, topPad }: Options) {
         fadeInTimer.current = setTimeout(fadeIn, ZOOM_FADE_FALLBACK_MS);
       });
     },
-    [zoom, windowHeight, topPad, fadeAnim, fadeIn, clearFadeInTimer],
+    [zoom, windowHeight, topPad, fadeAnim, fadeIn, clearFadeInTimer, currentX, currentY],
   );
 
   // A zoom change is placed once both scrolls (left/right and up/down) have
-  // used their targets — each reports its new size separately. Then give Skia
-  // a frame to paint and fade back in (fadeIn does nothing unless a zoom
-  // transition is waiting).
+  // used their targets — each reports its new size separately — and have got
+  // there. Then give Skia a frame to paint and fade back in (fadeIn does
+  // nothing unless a zoom transition is waiting).
   const fadeInWhenPlaced = useCallback(() => {
-    if (pendingScrollX.current === null && pendingScrollY.current === null) {
+    if (
+      pendingScrollX.current === null &&
+      pendingScrollY.current === null &&
+      !hPlace.current.placing &&
+      !vPlace.current.placing
+    ) {
       requestAnimationFrame(fadeIn);
     }
   }, [fadeIn]);
 
+  // Scrolls one scroll view to `target`, and sends the scroll again once a
+  // frame until the scroll view reports it's there (see PLACE_MAX_FRAMES).
+  // A newer placement on the same scroll view takes over from an older one.
+  const placeScroll = useCallback(
+    (
+      place: RefObject<Placement>,
+      reported: RefObject<number>,
+      scrollTo: (pos: number) => void,
+      target: number,
+    ) => {
+      const generation = place.current.generation + 1;
+      place.current = { generation, placing: true, target };
+      let frames = 0;
+      const tick = () => {
+        if (place.current.generation !== generation) return;
+        if (Math.abs(reported.current - target) < 1 || frames >= PLACE_MAX_FRAMES) {
+          place.current = { ...place.current, placing: false };
+          fadeInWhenPlaced();
+          return;
+        }
+        frames++;
+        scrollTo(target);
+        requestAnimationFrame(tick);
+      };
+      scrollTo(target);
+      requestAnimationFrame(tick);
+    },
+    [fadeInWhenPlaced],
+  );
+
   // Runs every time the loom changes width. Scrolls to the zoom's target if one
-  // is waiting, and always keeps the view inside the loom. A fast slider drag
-  // can use up the target early, and Android doesn't pull the view back when
-  // the content shrinks, so without this clamp the view can be left scrolled
-  // past the end (an empty gap on the right, e.g. after 3x → 1x).
+  // is waiting, and always keeps the view inside the loom. Android doesn't
+  // pull the view back when the content shrinks, so without this clamp the
+  // view can be left scrolled past the end (an empty gap on the right, e.g.
+  // after 3x → 1x).
   const onHContentSizeChange = useCallback((contentWidth: number) => {
     const maxX = Math.max(0, contentWidth - viewportWidthRef.current);
-    const zoomApplied = pendingScrollX.current !== null;
-    const wanted = pendingScrollX.current ?? scrollXRef.current;
+    const wanted = pendingScrollX.current ?? currentX();
     pendingScrollX.current = null;
     const x = Math.min(Math.max(0, wanted), maxX);
-    scrollXRef.current = x;
-    hScrollRef.current?.scrollTo({ x, animated: false });
-    if (zoomApplied) fadeInWhenPlaced();
-  }, [fadeInWhenPlaced]);
+    placeScroll(hPlace, scrollXRef, (pos) => hScrollRef.current?.scrollTo({ x: pos, animated: false }), x);
+  }, [currentX, placeScroll]);
 
   // The same for up/down, when the loom changes height inside its window.
   // The clamp also keeps an empty gap from showing at the bottom after
@@ -180,15 +242,12 @@ export function useLoomZoom({ windowHeight, topPad }: Options) {
   const onVContentSizeChange = useCallback(
     (_contentWidth: number, contentHeight: number) => {
       const maxY = Math.max(0, contentHeight - windowHeight);
-      const zoomApplied = pendingScrollY.current !== null;
-      const wanted = pendingScrollY.current ?? scrollYRef.current;
+      const wanted = pendingScrollY.current ?? currentY();
       pendingScrollY.current = null;
       const y = Math.min(Math.max(0, wanted), maxY);
-      scrollYRef.current = y;
-      vScrollRef.current?.scrollTo({ y, animated: false });
-      if (zoomApplied) fadeInWhenPlaced();
+      placeScroll(vPlace, scrollYRef, (pos) => vScrollRef.current?.scrollTo({ y: pos, animated: false }), y);
     },
-    [windowHeight, fadeInWhenPlaced],
+    [windowHeight, currentY, placeScroll],
   );
 
   const onHScrollLayout = useCallback((e: LayoutChangeEvent) => {

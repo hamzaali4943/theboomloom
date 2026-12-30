@@ -1,8 +1,8 @@
 /**
- * PatternStudioScreen — the single screen behind Plain, 2/2 Twill, Diamond
- * and Waffle.
+ * PatternStudioScreen — the single screen behind Plain, 2/2 Twill, Diamond,
+ * Waffle and Rosepath.
  *
- * These four patterns share one state engine (useWeavingState): 40 warps,
+ * These patterns share one state engine (useWeavingState): 40 warps,
  * 4 treadles, one treadle active per row, one weft colour per row. They
  * differed only in a pattern index and a few labels, so they are driven from
  * here instead of four near-identical copies.
@@ -12,11 +12,16 @@
  *
  * NOT used by Monk's Belt (different snapshot shape — see WAFFLE_PATTERN_PLAN
  * §5) or Krokbragd (different grid, treadle count, colour model and renderer).
+ *
+ * Rosepath also has bound weave mode (boundWeaveOption, see
+ * ROSEPATH_BOUND_WEAVE_APP_PLAN.md): a switch under the warp / weft control
+ * swaps the loom for 4 box columns per row, each box with its own colour. The
+ * two modes keep separate patterns but share the warps and the current colour.
  */
 
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Alert, Dimensions, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Dimensions, Pressable, StyleSheet, Switch, View } from 'react-native';
 import type { ScrollView as RNScrollView } from 'react-native';
 // The gesture-handler ScrollView, so a draw-mode slide on the loom can stop
 // the page from scrolling (see WeavingLoom pageScrollRef).
@@ -33,14 +38,35 @@ import { DEFAULT_WARP_COLOR, type PatternIndex } from '@/components/pattern-stud
 import { WARP_COUNT, TREADLE_COUNT, DH, PATTERN_ASPECT } from '@/components/shared/weaving-data';
 import { ColorPickerModal } from '@/components/shared/ColorPickerModal';
 import { ColorAllWarpsButton } from '@/components/shared/ColorAllWarpsButton';
-import { WeavingLoom } from '@/components/shared/WeavingLoom';
+import {
+  WeavingLoom,
+  boundWeaveColStep,
+  type BoundWeaveLoomProps,
+} from '@/components/shared/WeavingLoom';
 import { TreadlingSequence } from '@/components/shared/TreadlingSequence';
+import { ColorSequence } from '@/components/shared/ColorSequence';
+import { boundWeaveRows } from '@/components/pattern-studio/bound-weave';
+import { useBoundWeaveState } from '@/components/pattern-studio/useBoundWeaveState';
 import { useDesignLoad } from '@/context/DesignLoadContext';
 import { saveDesign } from '@/utils/saveDesign';
-import type { PatternType, WeavingSnapshot } from '@/types/saved-design';
+import type {
+  BoundWeaveSnapshot,
+  PatternType,
+  WeavingSnapshot,
+} from '@/types/saved-design';
 
 const TREADLE_WIDTH = TREADLE_COUNT * DH;
 const GRID_GAP = Math.round(1.5 * DH);
+
+// Rosepath bound weave mode: its own saved-design type, and the switch's look
+// (client's choice: no text on it, grey when off, black when on).
+const BOUND_WEAVE_TYPE: PatternType = 'rosepath-bound-weave';
+const BOUND_WEAVE_TRACK_OFF = '#C4C4C4';
+const BOUND_WEAVE_TRACK_ON = '#000000';
+// The client's note under the switch, word for word.
+const BOUND_WEAVE_NOTE =
+  'When rosepath is beaten down firmly, it can be used to make figures and ' +
+  'motifs like krokbragd. Use bound weave mode to design these patterns.';
 
 type Props = {
   /** Which saved-design bucket this screen reads and writes. */
@@ -51,6 +77,8 @@ type Props = {
   subtitle: string;
   /** Optional weaving instruction shown in the header under the subtitle. */
   hint?: string;
+  /** Rosepath only: show the bound weave mode switch. */
+  boundWeaveOption?: boolean;
 };
 
 export function PatternStudioScreen({
@@ -59,12 +87,17 @@ export function PatternStudioScreen({
   title,
   subtitle,
   hint,
+  boundWeaveOption = false,
 }: Props) {
   const scheme = useColorScheme() ?? 'light';
   const [colorPickerVisible, setColorPickerVisible] = useState(false);
   const [tapMode, setTapMode] = useState<'thread' | 'row'>('thread');
   // Draw switch under the loom. Starts off (normal scrolling) every time.
   const [drawMode, setDrawMode] = useState(false);
+  // Rosepath bound weave mode. Starts off; kept when leaving and re-entering
+  // the tab, and on Reset.
+  const [boundWeave, setBoundWeave] = useState(false);
+  const boundWeaveOn = boundWeaveOption && boundWeave;
   // Bumped on reset to force the treadle grid back to collapsed.
   const [resetKey, setResetKey] = useState(0);
   const { pendingLoad, clearPendingLoad } = useDesignLoad();
@@ -111,8 +144,48 @@ export function PatternStudioScreen({
     setSelectedWarp,
     resetAll,
     loadDesign,
+    loadWarps,
     getSnapshot,
   } = useWeavingState(gridHeight, patternIndex);
+
+  // ── Bound weave mode (Rosepath) ──
+  // Row count and box column step from the 1x sizes; the loom scales them.
+  const boundWeaveRowCount = useMemo(
+    () => boundWeaveRows(gridHeight, loomData.cellHeight),
+    [gridHeight, loomData.cellHeight],
+  );
+  const boxColStep = useMemo(
+    () => boundWeaveColStep(screenWidth, cellWidth),
+    [screenWidth, cellWidth],
+  );
+  const {
+    boxOn,
+    boxColor,
+    colorSequence,
+    toggleBox,
+    resetBoxes,
+    loadBoxes,
+    getBoxes,
+  } = useBoundWeaveState(boundWeaveRowCount);
+  // A box tap uses the current colour (one current colour for both modes).
+  const toggleBoxInColor = useCallback(
+    (row: number, col: number) => toggleBox(row, col, selectedColor),
+    [toggleBox, selectedColor],
+  );
+  const boundWeaveLoom = useMemo<BoundWeaveLoomProps | undefined>(
+    () =>
+      boundWeaveOn
+        ? {
+            boxOn,
+            boxColor,
+            rows: boundWeaveRowCount,
+            colStep: boxColStep,
+            onToggleBox: toggleBoxInColor,
+          }
+        : undefined,
+    [boundWeaveOn, boxOn, boxColor, boundWeaveRowCount, boxColStep, toggleBoxInColor],
+  );
+  const toggleBoundWeave = useCallback(() => setBoundWeave((on) => !on), []);
 
   // When this screen gains focus and a design for this pattern is pending,
   // restore it.
@@ -125,16 +198,40 @@ export function PatternStudioScreen({
       resetViewToBottom();
       if (pendingLoad?.patternType === patternType) {
         loadDesign(pendingLoad.snapshot as WeavingSnapshot);
+        // A normal Rosepath design opens in normal mode.
+        setBoundWeave(false);
+        clearPendingLoad();
+      } else if (boundWeaveOption && pendingLoad?.patternType === BOUND_WEAVE_TYPE) {
+        // A bound weave design: its boxes, the warps and the colour, with
+        // the mode on. The normal Rosepath pattern is kept as it is.
+        const snapshot = pendingLoad.snapshot as BoundWeaveSnapshot;
+        loadBoxes(snapshot);
+        loadWarps(snapshot.colorWa);
+        setSelectedColor(snapshot.selectedColor);
+        setBoundWeave(true);
         clearPendingLoad();
       }
-    }, [pendingLoad, patternType, loadDesign, clearPendingLoad, resetViewToBottom]),
+    }, [
+      pendingLoad, patternType, boundWeaveOption, loadDesign, loadBoxes, loadWarps,
+      setSelectedColor, clearPendingLoad, resetViewToBottom,
+    ]),
   );
 
+  // Saves the pattern of the mode that's showing. Bound weave designs are
+  // their own type, with their own section and slots in Saved.
   const handleSave = useCallback(() => {
-    saveDesign(patternType, getSnapshot())
+    const snapshot = getSnapshot();
+    const save = boundWeaveOn
+      ? saveDesign(BOUND_WEAVE_TYPE, {
+          ...getBoxes(),
+          colorWa: snapshot.colorWa,
+          selectedColor: snapshot.selectedColor,
+        } satisfies BoundWeaveSnapshot)
+      : saveDesign(patternType, snapshot);
+    save
       .then(() => Alert.alert('Saved', 'Design saved to your collection.'))
       .catch((err) => Alert.alert('Cannot Save', err?.message ?? 'Could not save the design.'));
-  }, [patternType, getSnapshot]);
+  }, [boundWeaveOn, patternType, getSnapshot, getBoxes]);
 
   const handleReset = useCallback(() => {
     Alert.alert(
@@ -147,16 +244,18 @@ export function PatternStudioScreen({
           style: 'destructive',
           onPress: () => {
             // Reset returns to the default warp mode, scroll mode and
-            // collapsed layout.
+            // collapsed layout. It clears both patterns (normal and bound
+            // weave) and stays in the current mode.
             setTapMode('thread');
             setDrawMode(false);
             setResetKey((k) => k + 1);
             resetAll();
+            resetBoxes();
           },
         },
       ],
     );
-  }, [resetAll]);
+  }, [resetAll, resetBoxes]);
 
   const openColorPicker = useCallback(() => setColorPickerVisible(true), []);
   const closeColorPicker = useCallback(() => setColorPickerVisible(false), []);
@@ -209,6 +308,7 @@ export function PatternStudioScreen({
           onToggleTreadle={toggleTreadle}
           onDrawWarps={drawWarps}
           onDrawTreadles={drawTreadles}
+          boundWeave={boundWeaveLoom}
         />
 
         {/* Color + mode controls sit below the loom, near your focus at the
@@ -266,7 +366,39 @@ export function PatternStudioScreen({
           </Pressable>
         </View>
 
-        <TreadlingSequence sequence={treadlingSequence} />
+        {/* Rosepath: the bound weave mode switch, its label and the
+            client's note. The label can be tapped too. */}
+        {boundWeaveOption && (
+          <View style={styles.boundWeaveBox}>
+            <View style={styles.boundWeaveRow}>
+              <Switch
+                value={boundWeave}
+                onValueChange={setBoundWeave}
+                trackColor={{ false: BOUND_WEAVE_TRACK_OFF, true: BOUND_WEAVE_TRACK_ON }}
+                thumbColor="#ffffff"
+                ios_backgroundColor={BOUND_WEAVE_TRACK_OFF}
+                accessibilityLabel="Bound weave mode"
+              />
+              <Pressable onPress={toggleBoundWeave} hitSlop={10} accessible={false}>
+                <ThemedText style={styles.boundWeaveLabel}>bound weave mode</ThemedText>
+              </Pressable>
+            </View>
+            <ThemedText
+              style={[styles.boundWeaveNote, { color: Colors[scheme].textSecondary }]}
+            >
+              {BOUND_WEAVE_NOTE}
+            </ThemedText>
+          </View>
+        )}
+
+        {boundWeaveOn ? (
+          <ColorSequence
+            heading="color sequence (bar positions), from bottom to top"
+            sequence={colorSequence}
+          />
+        ) : (
+          <TreadlingSequence sequence={treadlingSequence} />
+        )}
 
         <View style={styles.actionRow}>
           <Pressable onPress={handleSave} style={[styles.actionBtn, styles.saveBtn]}>
@@ -381,5 +513,24 @@ const styles = StyleSheet.create({
   },
   modeBtnTextActive: {
     color: '#ffffff',
+  },
+  boundWeaveBox: {
+    marginHorizontal: 16,
+    alignItems: 'center',
+    gap: 6,
+  },
+  boundWeaveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  boundWeaveLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  boundWeaveNote: {
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
   },
 });

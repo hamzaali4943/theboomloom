@@ -25,6 +25,7 @@ const PATTERN_LABELS: Record<PatternType, string> = {
   diamond: 'Diamond',
   waffle: 'Waffle',
   rosepath: 'Rosepath',
+  'rosepath-bound-weave': 'Rosepath Bound Weave',
   'monks-belt': "Monk's Belt",
   krokbragd: 'Krokbragd',
 };
@@ -33,7 +34,8 @@ export async function saveDesign(
   patternType: PatternType,
   snapshot: DesignSnapshot,
 ): Promise<SavedDesign> {
-  // All three snapshot shapes carry an `S: boolean[][]` of treadle activations.
+  // Every snapshot shape carries an `S: boolean[][]` of treadle (or bound
+  // weave box) activations.
   // An empty design (zero treadles toggled) has nothing woven to look at later,
   // so block saving it before consuming a per-pattern slot.
   const hasAnyTreadle = snapshot.S.some((row) => row.some((cell) => cell));

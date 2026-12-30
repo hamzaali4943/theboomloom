@@ -21,11 +21,24 @@ type Props = {
   cellWidth?: number;
   /** Height of each row. Defaults to ROW_HEIGHT; grows with the loom zoom slider. */
   cellHeight?: number;
+  // The 3 props below let Rosepath bound weave mode reuse this grid with 4
+  // columns. Their defaults are Krokbragd's, so Krokbragd passes none of them.
+  /** Number of box columns. Defaults to Krokbragd's 3. */
+  columnCount?: number;
+  /** Each column sits this share of a row above the one before. Defaults to Krokbragd's 0.2. */
+  vshiftRatio?: number;
+  /** Distance from one column's left edge to the next. Defaults to Krokbragd's 1.5 × cellWidth. */
+  colStep?: number;
 };
+
+// Krokbragd's column step: a column plus a half-column gap.
+function defaultColStep(cellWidth: number) {
+  return cellWidth + HSHIFT_RATIO * cellWidth;
+}
 
 /**
  * Krokbragd-specific treadle grid with staggered columns.
- * Each column l is offset by l*hshift horizontally and l*vshift vertically,
+ * Each column l is offset by l*colStep horizontally and l*vshift vertically,
  * matching the web's diagonal stair-step layout.
  */
 export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadleGrid({
@@ -37,13 +50,16 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
   selectedRowIndex = -1,
   cellWidth = DH,
   cellHeight = CELL_HEIGHT,
+  columnCount = KB_TREADLE_COUNT,
+  vshiftRatio = VSHIFT_RATIO,
+  colStep: colStepProp,
 }: Props) {
   const resumeKey = useSkiaResumeKey();
-  const hshift = HSHIFT_RATIO * cellWidth;
-  const vshift = VSHIFT_RATIO * cellHeight;
+  const colStep = colStepProp ?? defaultColStep(cellWidth);
+  const vshift = vshiftRatio * cellHeight;
 
-  // Total width accounts for stagger: last column starts at (tr-1)*(cellWidth+hshift)
-  const width = KB_TREADLE_COUNT * cellWidth + (KB_TREADLE_COUNT - 1) * hshift;
+  // Total width accounts for stagger: last column starts at (columns-1)*colStep
+  const width = getKrokbragdTreadleGridWidth(cellWidth, columnCount, colStep);
   const height = gridHeight + 2 * topOffset;
 
   const picture = useMemo(() => {
@@ -54,8 +70,8 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
         const bgColor = Skia.Color(TREADLING_BG);
 
         // ── Draw cell fills per column (staggered) ──
-        for (let col = 0; col < KB_TREADLE_COUNT; col++) {
-          const colX = col * (cellWidth + hshift);
+        for (let col = 0; col < columnCount; col++) {
+          const colX = col * colStep;
           const colVOffset = col * vshift;
 
           for (let n = 0; n < sNum; n++) {
@@ -79,8 +95,8 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
         paint.setStrokeWidth(0.5);
         paint.setStyle(PaintStyle.Stroke);
 
-        for (let col = 0; col < KB_TREADLE_COUNT; col++) {
-          const colX = col * (cellWidth + hshift);
+        for (let col = 0; col < columnCount; col++) {
+          const colX = col * colStep;
           const colVOffset = col * vshift;
 
           // Horizontal lines for this column
@@ -99,8 +115,8 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
         // ── Selected row highlight (staggered per column) ──
         if (selectedRowIndex >= 0 && selectedRowIndex < sNum) {
           paint.setStyle(PaintStyle.Fill);
-          for (let col = 0; col < KB_TREADLE_COUNT; col++) {
-            const colX = col * (cellWidth + hshift);
+          for (let col = 0; col < columnCount; col++) {
+            const colX = col * colStep;
             const colVOffset = col * vshift;
             const rowY = topOffset + gridHeight - cellHeight * (selectedRowIndex + 1) - colVOffset;
 
@@ -114,7 +130,7 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
       },
       { x: 0, y: 0, width, height },
     );
-  }, [S, colorCells, sNum, cellHeight, cellWidth, hshift, vshift, topOffset, gridHeight, selectedRowIndex, width, height]);
+  }, [S, colorCells, sNum, cellHeight, cellWidth, columnCount, colStep, vshift, topOffset, gridHeight, selectedRowIndex, width, height]);
 
   return (
     <Canvas key={resumeKey} style={{ width, height }}>
@@ -123,13 +139,22 @@ export const SkiaKrokbragdTreadleGrid = React.memo(function SkiaKrokbragdTreadle
   );
 });
 
-/** Exported so the screen can compute total treadle grid width */
-export function getKrokbragdTreadleGridWidth(cellWidth: number = DH) {
-  const hshift = HSHIFT_RATIO * cellWidth;
-  return KB_TREADLE_COUNT * cellWidth + (KB_TREADLE_COUNT - 1) * hshift;
+/**
+ * Exported so the screen can compute total treadle grid width. Pass the same
+ * column count and step as the grid (defaults: Krokbragd's).
+ */
+export function getKrokbragdTreadleGridWidth(
+  cellWidth: number = DH,
+  columnCount: number = KB_TREADLE_COUNT,
+  colStep: number = defaultColStep(cellWidth),
+) {
+  return (columnCount - 1) * colStep + cellWidth;
 }
 
-/** Exported for touch hit-testing. Pass the same (zoomed) sizes the grid is drawn with. */
+/**
+ * Exported for touch hit-testing. Pass the same (zoomed) sizes, column count,
+ * stagger and step the grid is drawn with (defaults: Krokbragd's).
+ */
 export function getKrokbragdTreadleHitTest(
   x: number,
   y: number,
@@ -137,13 +162,15 @@ export function getKrokbragdTreadleHitTest(
   gridHeight: number,
   cellWidth: number = DH,
   cellHeight: number = CELL_HEIGHT,
+  columnCount: number = KB_TREADLE_COUNT,
+  vshiftRatio: number = VSHIFT_RATIO,
+  colStep: number = defaultColStep(cellWidth),
 ): { row: number; col: number } | null {
-  const hshift = HSHIFT_RATIO * cellWidth;
-  const vshift = VSHIFT_RATIO * cellHeight;
+  const vshift = vshiftRatio * cellHeight;
 
   // Check each column for a hit (right-to-left so topmost column wins)
-  for (let col = KB_TREADLE_COUNT - 1; col >= 0; col--) {
-    const colX = col * (cellWidth + hshift);
+  for (let col = columnCount - 1; col >= 0; col--) {
+    const colX = col * colStep;
     const colVOffset = col * vshift;
 
     if (x >= colX && x < colX + cellWidth) {

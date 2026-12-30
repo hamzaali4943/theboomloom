@@ -26,6 +26,7 @@ import {
 } from '@/components/krokbragd/SkiaKrokbragdTreadleGrid';
 import { useKrokbragdState } from '@/components/krokbragd/useKrokbragdState';
 import { ColorPickerModal } from '@/components/shared/ColorPickerModal';
+import { ColorSequence } from '@/components/shared/ColorSequence';
 import { LOOM_BOTTOM_PAD, LOOM_TOP_PAD, LoomFrame } from '@/components/shared/LoomFrame';
 import { LoomZoomSlider } from '@/components/shared/LoomZoomSlider';
 import { LOOM_SCROLL_PAD, useLoomZoom } from '@/components/shared/useLoomZoom';
@@ -400,31 +401,10 @@ export function KrokbragdScreen() {
         </Pressable>
 
         {/* Color sequence display — only shown once a pattern has been drawn */}
-        {colorSequence.length > 0 && (
-          <View style={[styles.seqContainer, { backgroundColor: Colors[scheme].surface }]}>
-            <ThemedText style={styles.seqHeading}>
-              Bar positions, from bottom to top
-            </ThemedText>
-            <View style={styles.seqBox}>
-              <View style={styles.seqRow}>
-                {colorSequence.map((group, i) => (
-                  <View key={i} style={styles.seqGroup}>
-                    <ThemedText style={styles.seqBracket}>(</ThemedText>
-                    {group.map((item, j) => (
-                      <ThemedText
-                        key={j}
-                        style={[styles.seqNumber, { color: item.color }]}
-                      >
-                        {item.treadle}
-                      </ThemedText>
-                    ))}
-                    <ThemedText style={styles.seqBracket}>)</ThemedText>
-                  </View>
-                ))}
-              </View>
-            </View>
-          </View>
-        )}
+        <ColorSequence
+          heading="Bar positions, from bottom to top"
+          sequence={colorSequence}
+        />
 
         <View style={styles.actionRow}>
           <Pressable onPress={handleSave} style={[styles.actionBtn, styles.saveBtn]}>
@@ -479,49 +459,6 @@ const styles = StyleSheet.create({
   treadleNum: {
     textAlign: 'center',
     fontWeight: '600',
-  },
-  seqContainer: {
-    marginHorizontal: 16,
-    borderRadius: 10,
-    padding: 14,
-    alignItems: 'center',
-    gap: 8,
-  },
-  seqHeading: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#708df4',
-    textAlign: 'center',
-  },
-  seqBox: {
-    width: '100%',
-    borderRadius: 8,
-    padding: 10,
-    backgroundColor: '#b9c7db',
-    alignItems: 'center',
-  },
-  seqRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  seqGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  seqBracket: {
-    color: '#708df4',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  seqNumber: {
-    fontSize: 14,
-    fontWeight: '700',
-    minWidth: 24,
-    textAlign: 'center',
   },
   actionRow: {
     flexDirection: 'row',

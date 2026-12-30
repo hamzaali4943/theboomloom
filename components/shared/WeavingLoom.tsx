@@ -24,11 +24,43 @@ import { LoomZoomSlider } from './LoomZoomSlider';
 import { LOOM_SCROLL_PAD, useLoomZoom } from './useLoomZoom';
 import { treadleCellAt, warpColumnAt, type TreadleCell } from './draw-stroke';
 import { useDrawGestures } from './useDrawGestures';
+import {
+  SkiaKrokbragdTreadleGrid,
+  getKrokbragdTreadleGridWidth,
+  getKrokbragdTreadleHitTest,
+} from '@/components/krokbragd/SkiaKrokbragdTreadleGrid';
+import { SkiaBoundWeaveGrid } from '@/components/pattern-studio/SkiaBoundWeaveGrid';
+import { BW_BOX_COUNT, BW_PASS_SHIFT } from '@/components/pattern-studio/bound-weave';
 
 const GRID_GAP = Math.round(1.0 * DH); // ~12px gap between pattern and treadle grid
 const BRAND = '#708df4';
 // The draw switch's track when off: a neutral grey ("greyed out").
 const DRAW_TRACK_OFF = '#C9CED6';
+
+/**
+ * Rosepath bound weave mode (see ROSEPATH_BOUND_WEAVE_APP_PLAN.md): the
+ * pattern grid and the 4 staggered box columns that replace the normal ones.
+ */
+export type BoundWeaveLoomProps = {
+  boxOn: boolean[][];
+  boxColor: string[][];
+  /** Bound weave row count (boundWeaveRows, from the 1x size). */
+  rows: number;
+  /** 1x distance between the box columns' left edges (see boundWeaveColStep). */
+  colStep: number;
+  onToggleBox: (row: number, col: number) => void;
+};
+
+/**
+ * Step between the bound weave box columns at 1x. The loom stays exactly the
+ * size it is in normal mode; the 4 columns use the room left on the right
+ * (always at least 51 px), with Krokbragd's half-box gaps when they fit and
+ * narrower gaps when they don't.
+ */
+export function boundWeaveColStep(screenWidth: number, cellWidth: number) {
+  const room = screenWidth - 2 * LOOM_SCROLL_PAD - WARP_COUNT * cellWidth - GRID_GAP;
+  return Math.max(DH, Math.min(1.5 * DH, (room - DH) / (BW_BOX_COUNT - 1)));
+}
 
 // ── Types ──────────────────────────────────────────────
 type Props = {
@@ -67,6 +99,11 @@ type Props = {
   onDrawWarps: (columns: number[], erase: boolean) => void;
   /** Draw mode: paint (or erase) every sidebar box in `cells` in one go. */
   onDrawTreadles: (cells: TreadleCell[], erase: boolean) => void;
+  /**
+   * Rosepath bound weave mode: set while the mode is on, missing otherwise.
+   * When missing, the loom is exactly the normal one.
+   */
+  boundWeave?: BoundWeaveLoomProps;
 };
 
 // ── Main Loom Component ────────────────────────────────
@@ -94,6 +131,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
   onToggleTreadle,
   onDrawWarps,
   onDrawTreadles,
+  boundWeave,
 }: Props) {
   const scheme = useColorScheme() ?? 'light';
   const [selectedRowIndex, setSelectedRowIndex] = useState(-1);
@@ -140,7 +178,13 @@ export const WeavingLoom = React.memo(function WeavingLoom({
   // from the parent's 1x gridHeight and never changes with the zoom, so the
   // zoomed sizes must never be passed back up.
   const treadleCellWidth = DH * zoom;
-  const treadleGridWidth = TREADLE_COUNT * treadleCellWidth;
+  // Bound weave: 4 staggered box columns, their step scaled with the zoom.
+  const boxColStep = boundWeave ? boundWeave.colStep * zoom : 0;
+  const treadleGridWidth = boundWeave
+    ? getKrokbragdTreadleGridWidth(treadleCellWidth, BW_BOX_COUNT, boxColStep)
+    : TREADLE_COUNT * treadleCellWidth;
+  // Rows that can be tapped and highlighted in weft mode.
+  const rowCount = boundWeave ? boundWeave.rows : sNum;
   const patternCellWidth = cellWidth * zoom;
 
   const patternGridWidth = WARP_COUNT * patternCellWidth;
@@ -210,12 +254,36 @@ export const WeavingLoom = React.memo(function WeavingLoom({
       } else {
         // Row mode: tap selects/deselects a weft row (highlights both grids).
         const row = Math.floor((loomTopPad + zoomedGridHeight - y) / rowHeight);
-        if (row >= 0 && row < sNum) {
+        if (row >= 0 && row < rowCount) {
           setSelectedRowIndex((prev) => (prev === row ? -1 : row));
         }
       }
     },
-    [tapMode, tapWarp, patternCellWidth, rowHeight, loomTopPad, zoomedGridHeight, sNum],
+    [tapMode, tapWarp, patternCellWidth, rowHeight, loomTopPad, zoomedGridHeight, rowCount],
+  );
+
+  // Bound weave: a tap on a box turns it on in the current colour, or off.
+  // Taps only, in scroll and draw mode alike (no sidebar drawing in this
+  // mode yet — plan decision D3).
+  const handleBoxTouch = useCallback(
+    (e: GestureResponderEvent) => {
+      if (!boundWeave) return;
+      const hit = getKrokbragdTreadleHitTest(
+        e.nativeEvent.locationX,
+        e.nativeEvent.locationY,
+        loomTopPad,
+        zoomedGridHeight,
+        treadleCellWidth,
+        rowHeight,
+        BW_BOX_COUNT,
+        BW_PASS_SHIFT,
+        boxColStep,
+      );
+      if (hit && hit.row >= 0 && hit.row < boundWeave.rows) {
+        boundWeave.onToggleBox(hit.row, hit.col);
+      }
+    },
+    [boundWeave, loomTopPad, zoomedGridHeight, treadleCellWidth, rowHeight, boxColStep],
   );
 
   // ── Draw mode (see DRAW_MODE_PLAN.md) ─────────────────────────────
@@ -230,7 +298,8 @@ export const WeavingLoom = React.memo(function WeavingLoom({
     inkColor,
     warpEraseColor,
   } = useDrawGestures({
-    drawMode,
+    // Sidebar drawing: off in bound weave mode, where the boxes take taps only.
+    drawMode: drawMode && !boundWeave,
     warpDrawEnabled: drawMode && tapMode === 'thread',
     pageScrollRef,
     patternCellWidth,
@@ -258,6 +327,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
   // exactly where they always have (in the clean band between the loom spikes
   // and the grid); when zoomed they get the page background so they stay
   // readable over the grid. Taps pass through to the treadle box underneath.
+  // Bound weave: one number over each staggered box column (1–4).
   const renderTreadleNumbers = (top: number) => (
     <View
       style={[
@@ -270,6 +340,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
           pointerEvents: 'none',
           backgroundColor: zoom > 1 ? Colors[scheme].background : 'transparent',
         },
+        boundWeave && { width: treadleGridWidth },
       ]}
     >
       {treadleNumbers.map((num, i) => (
@@ -277,6 +348,7 @@ export const WeavingLoom = React.memo(function WeavingLoom({
           key={i}
           style={[
             styles.treadleNum,
+            boundWeave && { position: 'absolute', left: i * boxColStep },
             {
               width: treadleCellWidth,
               color: Colors[scheme].textSecondary,
@@ -367,21 +439,39 @@ export const WeavingLoom = React.memo(function WeavingLoom({
                         onPress={handlePatternTouch}
                         disabled={drawMode && tapMode === 'thread'}
                       >
-                        <SkiaPatternGrid
-                          pattern={pattern}
-                          colorWa={colorWa}
-                          colorS={colorS}
-                          sNum={sNum}
-                          cellWidth={patternCellWidth}
-                          cellHeight={rowHeight}
-                          gridHeight={zoomedGridHeight}
-                          topOffset={loomTopPad}
-                          selectedWarpIndex={selectedWarpIndex}
-                          selectedRowIndex={selectedRowIndex}
-                          ink={warpInk}
-                          inkColor={inkColor}
-                          inkEraseColor={warpEraseColor}
-                        />
+                        {boundWeave ? (
+                          <SkiaBoundWeaveGrid
+                            boxOn={boundWeave.boxOn}
+                            boxColor={boundWeave.boxColor}
+                            rows={boundWeave.rows}
+                            warpRows={sNum}
+                            colorWa={colorWa}
+                            cellWidth={patternCellWidth}
+                            cellHeight={rowHeight}
+                            gridHeight={zoomedGridHeight}
+                            topOffset={loomTopPad}
+                            selectedRowIndex={selectedRowIndex}
+                            ink={warpInk}
+                            inkColor={inkColor}
+                            inkEraseColor={warpEraseColor}
+                          />
+                        ) : (
+                          <SkiaPatternGrid
+                            pattern={pattern}
+                            colorWa={colorWa}
+                            colorS={colorS}
+                            sNum={sNum}
+                            cellWidth={patternCellWidth}
+                            cellHeight={rowHeight}
+                            gridHeight={zoomedGridHeight}
+                            topOffset={loomTopPad}
+                            selectedWarpIndex={selectedWarpIndex}
+                            selectedRowIndex={selectedRowIndex}
+                            ink={warpInk}
+                            inkColor={inkColor}
+                            inkEraseColor={warpEraseColor}
+                          />
+                        )}
                       </Pressable>
                     </View>
                   </GestureDetector>
@@ -391,23 +481,42 @@ export const WeavingLoom = React.memo(function WeavingLoom({
 
                   {/* Treadling grid (touch area) — grows with the zoom for
                       easier tapping. In draw mode the draw gesture handles
-                      slides and taps. */}
+                      slides and taps. Bound weave: the 4 staggered box
+                      columns, taps only (the draw gesture is off). */}
                   <GestureDetector gesture={treadleDrawGesture}>
                     <View collapsable={false} style={{ width: treadleGridWidth }}>
-                      <Pressable onPress={handleTreadleTouch} disabled={drawMode}>
-                        <SkiaTreadleGrid
-                          S={S}
-                          colorS={colorS}
-                          sNum={sNum}
-                          gridHeight={zoomedGridHeight}
-                          topOffset={loomTopPad}
-                          selectedRowIndex={selectedRowIndex}
-                          cellWidth={treadleCellWidth}
-                          cellHeight={rowHeight}
-                          ink={treadleInk}
-                          inkColor={inkColor}
-                        />
-                      </Pressable>
+                      {boundWeave ? (
+                        <Pressable onPress={handleBoxTouch}>
+                          <SkiaKrokbragdTreadleGrid
+                            S={boundWeave.boxOn}
+                            colorCells={boundWeave.boxColor}
+                            sNum={boundWeave.rows}
+                            gridHeight={zoomedGridHeight}
+                            topOffset={loomTopPad}
+                            selectedRowIndex={selectedRowIndex}
+                            cellWidth={treadleCellWidth}
+                            cellHeight={rowHeight}
+                            columnCount={BW_BOX_COUNT}
+                            vshiftRatio={BW_PASS_SHIFT}
+                            colStep={boxColStep}
+                          />
+                        </Pressable>
+                      ) : (
+                        <Pressable onPress={handleTreadleTouch} disabled={drawMode}>
+                          <SkiaTreadleGrid
+                            S={S}
+                            colorS={colorS}
+                            sNum={sNum}
+                            gridHeight={zoomedGridHeight}
+                            topOffset={loomTopPad}
+                            selectedRowIndex={selectedRowIndex}
+                            cellWidth={treadleCellWidth}
+                            cellHeight={rowHeight}
+                            ink={treadleInk}
+                            inkColor={inkColor}
+                          />
+                        </Pressable>
+                      )}
                     </View>
                   </GestureDetector>
                 </View>

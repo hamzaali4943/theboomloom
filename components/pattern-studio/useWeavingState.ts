@@ -51,6 +51,7 @@ type Action =
   | { type: 'MOVE_WARP_RIGHT' }
   | { type: 'SET_SELECTED_WARP'; index: number }
   | { type: 'LOAD_DESIGN'; snapshot: WeavingSnapshot }
+  | { type: 'LOAD_WARPS'; colorWa: string[] }
   | { type: 'RESET' };
 
 // ── Helpers ────────────────────────────────────────────
@@ -225,6 +226,11 @@ function reducer(state: WeavingState, action: Action): WeavingState {
         selectedColor: action.snapshot.selectedColor,
       };
 
+    // Rosepath bound weave: loading a design restores the warp colours,
+    // which both modes share (the boxes live in useBoundWeaveState).
+    case 'LOAD_WARPS':
+      return { ...state, colorWa: [...action.colorWa], selectedWarpIndex: -1 };
+
     case 'RESET':
       return { ...createInitialState(), currentPattern: state.currentPattern, selectedColor: state.selectedColor };
 
@@ -333,6 +339,10 @@ export function useWeavingState(gridHeight?: number, initialPattern: PatternInde
       dispatch({ type: 'LOAD_DESIGN', snapshot }),
     [],
   );
+  const loadWarps = useCallback(
+    (colorWa: string[]) => dispatch({ type: 'LOAD_WARPS', colorWa }),
+    [],
+  );
 
   // Returns a plain object snapshot of saveable state.
   // Uses stateRef so this callback is always stable (no deps array needed).
@@ -391,6 +401,7 @@ export function useWeavingState(gridHeight?: number, initialPattern: PatternInde
     setSelectedWarp,
     resetAll,
     loadDesign,
+    loadWarps,
     getSnapshot,
   };
 }

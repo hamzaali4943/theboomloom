@@ -16,6 +16,15 @@ import { useSkiaResumeKey } from '@/hooks/use-skia-resume-key';
 const WEB_HW = 10;
 const WEB_DH = 16.5;
 
+/**
+ * Width of a warp thread and the space on each side of it in its cell.
+ * Shared with SkiaBoundWeaveGrid, so the warps look the same in both modes.
+ */
+export function warpThreadSize(cellWidth: number) {
+  const warpThreadWidth = Math.max(Math.round((WEB_HW / WEB_DH) * cellWidth), 1);
+  return { warpThreadWidth, warpMargin: (cellWidth - warpThreadWidth) / 2 };
+}
+
 type Props = {
   pattern: number[][];
   colorWa: string[];
@@ -47,7 +56,7 @@ type Props = {
  * lists where that warp shows (not covered by weft) as [y, height] pairs, so
  * the ink looks exactly like the warp will once the design is updated.
  */
-function warpInkPath(
+export function warpInkPath(
   ink: number[] | undefined,
   mark: number,
   runs: number[][],
@@ -96,9 +105,8 @@ export const SkiaPatternGrid = React.memo(function SkiaPatternGrid({
   const height = gridHeight + 2 * topOffset;
 
   // Standard warp width: web default ratio hw=5/dh=16.5 scaled to current cellWidth
-  const warpThreadWidth = Math.max(Math.round((WEB_HW / WEB_DH) * cellWidth), 1);
+  const { warpThreadWidth, warpMargin } = warpThreadSize(cellWidth);
   const weftThreadHeight = cellHeight;
-  const warpMargin = (cellWidth - warpThreadWidth) / 2;
 
   const picture = useMemo(() => {
     return createPicture(

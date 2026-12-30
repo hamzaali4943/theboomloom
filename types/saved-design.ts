@@ -7,6 +7,7 @@
  *                       (all share useWeavingState)
  *  - MonksBeltSnapshot → Monk's Belt
  *  - KrokbragdSnapshot → Krokbragd
+ *  - BoundWeaveSnapshot → Rosepath in bound weave mode
  *
  * Only the user-authored data is saved (colors, activations, pattern matrix).
  * Device-specific values like cellHeight, cellWidth, gridHeight are NOT saved
@@ -19,6 +20,7 @@ export type PatternType =
   | 'diamond'
   | 'waffle'
   | 'rosepath'
+  | 'rosepath-bound-weave'
   | 'monks-belt'
   | 'krokbragd';
 
@@ -52,7 +54,23 @@ export interface KrokbragdSnapshot {
   // colorWa is always the same default gray — no need to save
 }
 
-export type DesignSnapshot = WeavingSnapshot | MonksBeltSnapshot | KrokbragdSnapshot;
+// ── Snapshot for Rosepath bound weave mode ───────────────────────────────────
+// 4 boxes per row, each with its own colour. Same field names as Krokbragd
+// (S, colorCells), so the empty-design check in saveDesign works unchanged.
+// The warps are saved too: they are shared with normal Rosepath and can be
+// coloured.
+export interface BoundWeaveSnapshot {
+  S: boolean[][];                // box on/off          [MAX_WEFT][4]
+  colorCells: string[][];        // box colours         [MAX_WEFT][4]
+  colorWa: string[];             // warp thread colours [WARP_COUNT]
+  selectedColor: string;
+}
+
+export type DesignSnapshot =
+  | WeavingSnapshot
+  | MonksBeltSnapshot
+  | KrokbragdSnapshot
+  | BoundWeaveSnapshot;
 
 // ── A single saved design entry ──────────────────────────────────────────────
 export interface SavedDesign {

@@ -37,7 +37,7 @@ import type { PatternType, SavedDesign } from '@/types/saved-design';
 // NOTE: this is a plain array, not a Record<PatternType, …>, so TypeScript
 // will NOT flag a missing pattern here. Omitting one silently hides every
 // design of that type from this screen. Add new patterns here too.
-const PATTERN_ORDER: PatternType[] = ['plain', 'twill', 'diamond', 'monks-belt', 'krokbragd', 'rosepath', 'waffle'];
+const PATTERN_ORDER: PatternType[] = ['plain', 'twill', 'diamond', 'monks-belt', 'krokbragd', 'rosepath', 'rosepath-bound-weave', 'waffle'];
 
 // Maps each patternType to its tab route path
 const TAB_PATH: Record<PatternType, string> = {
@@ -46,6 +46,8 @@ const TAB_PATH: Record<PatternType, string> = {
   diamond: '/(tabs)/diamond',
   waffle: '/(tabs)/waffle',
   rosepath: '/(tabs)/rosepath',
+  // Opens the Rosepath tab with bound weave mode on.
+  'rosepath-bound-weave': '/(tabs)/rosepath',
   'monks-belt': '/(tabs)/monks-belt',
   krokbragd: '/(tabs)/krokbragd',
 };
@@ -57,6 +59,7 @@ const PATTERN_ACCENT: Record<PatternType, string> = {
   diamond: '#9BA2DD',
   waffle: '#FF7E14',
   rosepath: '#BE185D', // TODO: replace with the client's brand colour
+  'rosepath-bound-weave': '#BE185D',
   'monks-belt': '#7C3AED',
   krokbragd: '#0F434F',
 };
@@ -67,6 +70,7 @@ const PATTERN_LABEL: Record<PatternType, string> = {
   diamond: 'Diamond',
   waffle: 'Waffle',
   rosepath: 'Rosepath',
+  'rosepath-bound-weave': 'Rosepath Bound Weave',
   'monks-belt': "Monk's Belt",
   krokbragd: 'Krokbragd',
 };

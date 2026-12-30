@@ -8,6 +8,7 @@ export default function RosepathTab() {
       title="rosepath"
       subtitle="diamond motif"
       hint="basic pattern: 1, 2, 3, 4, 3, 2, 1"
+      boundWeaveOption
     />
   );
 }
